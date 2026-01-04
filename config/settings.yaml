@@ -1,0 +1,28 @@
+# DICS Configuration
+
+strategy:
+  pairs:
+    - BTCUSDT
+  volume_profile_lookback_days: 3
+  cycle_spacing_pct: 5.0
+  profit_target_pct: 5.0
+  max_cycles: 10
+
+inventory:
+  BTCUSDT:
+    initial_base: "0.5"      # 0.5 BTC
+    initial_quote: "50000"   # 50,000 USDT
+    min_base_reserve: "0.05" # Never go below 0.05 BTC
+    min_quote_reserve: "5000" # Never go below 5,000 USDT
+
+exchange:
+  name: binance
+  api_key: ""       # Set via DICS_EXCHANGE__API_KEY env var
+  api_secret: ""    # Set via DICS_EXCHANGE__API_SECRET env var
+  testnet: true     # Use testnet for safety
+
+database:
+  url: "postgresql://localhost:5432/dics"
+
+backtest:
+  data_dir: "./data/historical"
