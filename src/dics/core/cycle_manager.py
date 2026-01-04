@@ -42,6 +42,14 @@ class CycleManager:
         """Get virtual positions waiting for profit target"""
         return self._position_repo.get_virtual_by_pair(pair)
 
+    def get_virtual_positions(self, pair: str) -> list[Position]:
+        """Get virtual positions (alias for get_positions_awaiting_profit)"""
+        return self._position_repo.get_virtual_by_pair(pair)
+
+    def get_open_positions(self, pair: str) -> list[Position]:
+        """Get positions with status OPEN (have trades, at loss)"""
+        return self._position_repo.get_by_status(pair, PositionStatus.OPEN)
+
     def get_positions_awaiting_breakeven(self, pair: str) -> list[Position]:
         """Get positions that took profit, waiting for breakeven close"""
         return self._position_repo.get_awaiting_breakeven_by_pair(pair)
@@ -128,6 +136,10 @@ class CycleManager:
         position.status = PositionStatus.CLOSED_MANUAL
         self._position_repo.update(position)
         return position
+
+    def update_position(self, position: Position) -> None:
+        """Update a position in the repository"""
+        self._position_repo.update(position)
 
     def complete_cycle_if_done(self, cycle: Cycle, timestamp: datetime) -> Cycle | None:
         """Check if both sides closed, mark complete if so"""

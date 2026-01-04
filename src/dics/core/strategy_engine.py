@@ -1,6 +1,5 @@
 """StrategyEngine - main orchestrator that coordinates all managers"""
 
-import asyncio
 import logging
 from decimal import Decimal
 
@@ -10,11 +9,12 @@ from dics.core.inventory_manager import InventoryManager
 from dics.core.poc_calculator import POCCalculator
 from dics.core.position_sizer import PositionSizer
 from dics.domain.entities import Cycle, Position
-from dics.domain.value_objects import PositionSide, PriceUpdate, TradeSide
+from dics.domain.value_objects import PositionSide, PositionStatus, PriceUpdate, TradeSide
 from dics.ports.clock import Clock
 from dics.ports.data_feed import DataFeed
 from dics.ports.exchange import Exchange
 from dics.ports.notifier import Notifier
+from dics.ports.policies import AveragingPolicy, CloseLosingSidePolicy, CycleOpenPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +23,10 @@ class StrategyEngine:
     """
     Main strategy orchestrator.
 
-    Coordinates cycle creation, profit taking, and breakeven closes
-    based on price updates.
+    Uses pluggable policies for:
+    - When to open new cycles
+    - When to average into losing positions
+    - When to close losing side
     """
 
     def __init__(
@@ -38,6 +40,10 @@ class StrategyEngine:
         clock: Clock,
         notifier: Notifier,
         config: StrategyConfig,
+        # Pluggable policies
+        cycle_open_policy: CycleOpenPolicy,
+        averaging_policy: AveragingPolicy,
+        close_losing_side_policy: CloseLosingSidePolicy,
     ) -> None:
         self._cycle_manager = cycle_manager
         self._inventory_manager = inventory_manager
@@ -49,15 +55,18 @@ class StrategyEngine:
         self._notifier = notifier
         self._config = config
 
+        # Policies
+        self._cycle_open_policy = cycle_open_policy
+        self._averaging_policy = averaging_policy
+        self._close_losing_side_policy = close_losing_side_policy
+
         self._running = False
-        self._tasks: list[asyncio.Task] = []  # type: ignore
 
     async def start(self) -> None:
         """Start the strategy engine for all configured pairs"""
         self._running = True
         logger.info("Starting strategy engine for pairs: %s", self._config.pairs)
 
-        # Subscribe to price updates for each pair
         for pair in self._config.pairs:
             self._data_feed.subscribe_price(pair, self._on_price_update)
 
@@ -68,13 +77,8 @@ class StrategyEngine:
         self._running = False
         logger.info("Stopping strategy engine")
 
-        # Unsubscribe from all pairs
         for pair in self._config.pairs:
             self._data_feed.unsubscribe_price(pair)
-
-        # Cancel any pending tasks
-        for task in self._tasks:
-            task.cancel()
 
         logger.info("Strategy engine stopped")
 
@@ -94,63 +98,54 @@ class StrategyEngine:
         pair = update.pair
         price = update.price
 
-        # Check if we need to open a new cycle
+        # 1. Check if we should open a new cycle
         if self._should_open_cycle(pair, price):
             self._open_new_cycle(pair)
 
-        # Check profit targets for virtual positions
+        # 2. Check profit targets for winning side (VIRTUAL positions)
         self._check_profit_targets(pair, price)
 
-        # Check breakeven closes for positions awaiting return to POC
-        self._check_breakeven_closes(pair, price)
+        # 3. Check if we should average into losing positions
+        self._check_averaging(pair, price, update)
+
+        # 4. Check if losing side should close
+        self._check_losing_side_close(pair, price)
+
+    # --- Cycle Opening ---
 
     def _should_open_cycle(self, pair: str, current_price: Decimal) -> bool:
-        """Determine if price moved enough to open a new cycle"""
-        # Check if we can open more cycles
+        """Use policy to determine if new cycle should open"""
         if not self._position_sizer.can_open_cycle(pair):
             return False
 
         last_cycle = self._cycle_manager.get_last_cycle(pair)
-
-        # First cycle - always open
-        if last_cycle is None:
-            return True
-
-        # Calculate price change from last cycle POC
-        last_poc = last_cycle.poc
-        price_change_pct = abs((current_price - last_poc) / last_poc) * 100
-
-        return price_change_pct >= self._config.cycle_spacing_pct
+        return self._cycle_open_policy.should_open(pair, current_price, last_cycle)
 
     def _open_new_cycle(self, pair: str) -> Cycle:
         """Open a new cycle at current POC"""
-        # Calculate POC
         poc = self._poc_calculator.calculate(pair)
         logger.info("Opening new cycle for %s at POC %s", pair, poc.price)
 
-        # Get position sizes
         base_qty, quote_qty = self._position_sizer.calculate_size(pair)
-
-        # Reserve inventory
         self._inventory_manager.reserve_for_cycle(pair, base_qty, quote_qty)
 
-        # Create cycle with virtual positions
         cycle = self._cycle_manager.create_cycle(
             pair=pair,
             poc=poc,
             buy_quantity=base_qty,
-            sell_quantity=base_qty,  # Both sides use same base qty
+            sell_quantity=base_qty,
             timestamp=self._clock.now(),
         )
 
         self._notifier.notify_cycle_opened(cycle)
         logger.info("Opened cycle %s for %s", cycle.id, pair)
-
         return cycle
 
+    # --- Profit Taking (Winning Side) ---
+
     def _check_profit_targets(self, pair: str, current_price: Decimal) -> None:
-        """Check if any virtual positions hit profit target"""
-        positions = self._cycle_manager.get_positions_awaiting_profit(pair)
+        """Check if any VIRTUAL positions hit profit target"""
+        positions = self._cycle_manager.get_virtual_positions(pair)
 
         for position in positions:
             if self._hit_profit_target(position, current_price):
@@ -162,20 +157,18 @@ class StrategyEngine:
         target_pct = self._config.profit_target_pct / 100
 
         if position.side == PositionSide.BUY:
-            # Buy side profits when price rises
             target_price = entry_price * (1 + target_pct)
             return current_price >= target_price
         else:
-            # Sell side profits when price falls
             target_price = entry_price * (1 - target_pct)
             return current_price <= target_price
 
     def _take_profit(self, position: Position, current_price: Decimal) -> None:
-        """Execute trade to take profit on a position"""
+        """Execute trade to take profit on winning side"""
         logger.info(
-            "Taking profit on position %s (side=%s) at price %s",
-            position.id,
+            "Taking profit on %s position %s at %s",
             position.side.value,
+            position.id,
             current_price,
         )
 
@@ -185,38 +178,21 @@ class StrategyEngine:
             return
 
         if position.side == PositionSide.BUY:
-            # Buy side: we "bought" at POC, now sell at higher price
-            # Execute SELL order
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
                 side=TradeSide.SELL,
                 quantity=position.quantity,
             )
-
-            # Calculate USDT profit (sell price - entry price) * quantity
-            # Deduct fees from profit
             gross_profit = (trade.price - position.entry_price) * position.quantity
             net_profit = gross_profit - trade.fee
             position.trades.append(trade)
 
             self._cycle_manager.record_profit_taken(position, net_profit)
             self._inventory_manager.add_profit_quote(cycle.pair, net_profit)
-
             self._notifier.notify_profit_taken(position, net_profit)
-            logger.info(
-                "Buy-side profit taken: %s USDT (gross: %s, fee: %s)",
-                net_profit,
-                gross_profit,
-                trade.fee,
-            )
-
+            logger.info("Buy-side profit: %s USDT", net_profit)
         else:
-            # Sell side: we "sold" at POC, now buy back at lower price
-            # Execute BUY order - buy more BTC with same USDT value
-            # Original USDT value = entry_price * quantity
             usdt_value = position.entry_price * position.quantity
-
-            # At lower price, we get more BTC
             btc_to_buy = usdt_value / current_price
 
             trade = self._exchange.place_market_order(
@@ -224,48 +200,34 @@ class StrategyEngine:
                 side=TradeSide.BUY,
                 quantity=btc_to_buy,
             )
-
-            # BTC profit = BTC received - original BTC
-            # Deduct fees (in BTC) from profit
-            btc_received = trade.quantity
             fee_in_btc = trade.fee if trade.fee_asset == "BTC" else Decimal("0")
-            net_btc_profit = btc_received - position.quantity - fee_in_btc
+            net_btc_profit = trade.quantity - position.quantity - fee_in_btc
             position.trades.append(trade)
 
             self._cycle_manager.record_profit_taken(position, net_btc_profit)
             self._inventory_manager.add_profit_base(cycle.pair, net_btc_profit)
-
             self._notifier.notify_profit_taken(position, net_btc_profit)
-            logger.info(
-                "Sell-side profit taken: %s BTC (received: %s, original: %s)",
-                net_btc_profit,
-                btc_received,
-                position.quantity,
-            )
+            logger.info("Sell-side profit: %s BTC", net_btc_profit)
 
-    def _check_breakeven_closes(self, pair: str, current_price: Decimal) -> None:
-        """Check if any positions awaiting breakeven have returned to POC"""
-        positions = self._cycle_manager.get_positions_awaiting_breakeven(pair)
+    # --- Averaging (Losing Side) ---
+
+    def _check_averaging(self, pair: str, current_price: Decimal, update: PriceUpdate) -> None:
+        """Check if we should average into any losing positions"""
+        # Get positions that are OPEN (already have trades, at loss)
+        positions = self._cycle_manager.get_open_positions(pair)
 
         for position in positions:
-            if self._at_breakeven(position, current_price):
-                self._close_breakeven(position)
+            if self._averaging_policy.should_average_in(position, current_price, update):
+                self._average_in(position, current_price)
 
-    def _at_breakeven(self, position: Position, current_price: Decimal) -> bool:
-        """Check if price returned to POC (breakeven point)"""
-        entry_price = position.entry_price
-
-        # Use small tolerance for price matching (0.1%)
-        tolerance = entry_price * Decimal("0.001")
-
-        return abs(current_price - entry_price) <= tolerance
-
-    def _close_breakeven(self, position: Position) -> None:
-        """Close position at breakeven (POC price)"""
+    def _average_in(self, position: Position, current_price: Decimal) -> None:
+        """Add a trade to average into a losing position"""
         logger.info(
-            "Closing position %s at breakeven (POC=%s)",
+            "Averaging into %s position %s at %s (avg: %s)",
+            position.side.value,
             position.id,
-            position.entry_price,
+            current_price,
+            position.avg_price,
         )
 
         cycle = self._cycle_manager.get_cycle(position.cycle_id)
@@ -273,37 +235,98 @@ class StrategyEngine:
             logger.error("Cycle not found for position %s", position.id)
             return
 
+        # TODO: Determine size for averaging trade
+        # For now, use same quantity as original
+        avg_qty = position.quantity
+
         if position.side == PositionSide.BUY:
-            # Buy side was underwater (price dropped), now back at POC
-            # We need to sell the BTC we "held" at POC price
-            # This is a wash - no profit, no loss (minus fees)
-            trade = self._exchange.place_market_order(
-                pair=cycle.pair,
-                side=TradeSide.SELL,
-                quantity=position.quantity,
-            )
-            position.trades.append(trade)
-
-            # Deduct fee as small loss
-            if trade.fee > 0:
-                self._inventory_manager.deduct_loss_quote(cycle.pair, trade.fee)
-
-        else:
-            # Sell side was underwater (price rose), now back at POC
-            # Buy back the BTC we "sold" at POC price
+            # Buy more at lower price
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
                 side=TradeSide.BUY,
-                quantity=position.quantity,
+                quantity=avg_qty,
             )
-            position.trades.append(trade)
+        else:
+            # Sell more at higher price
+            trade = self._exchange.place_market_order(
+                pair=cycle.pair,
+                side=TradeSide.SELL,
+                quantity=avg_qty,
+            )
 
-            # Deduct fee as small loss
-            if trade.fee > 0 and trade.fee_asset == "BTC":
-                self._inventory_manager.deduct_loss_base(cycle.pair, trade.fee)
+        position.trades.append(trade)
+        self._cycle_manager.update_position(position)
+        logger.info("Averaged in, new avg_price: %s", position.avg_price)
 
-        self._cycle_manager.record_breakeven_close(position)
-        self._notifier.notify_breakeven_closed(position)
+    # --- Closing Losing Side ---
+
+    def _check_losing_side_close(self, pair: str, current_price: Decimal) -> None:
+        """Check if any losing positions should be closed"""
+        # Get OPEN positions (have trades, waiting to close)
+        positions = self._cycle_manager.get_open_positions(pair)
+
+        for position in positions:
+            if self._close_losing_side_policy.should_close(position, current_price):
+                self._close_losing_side(position, current_price)
+
+    def _close_losing_side(self, position: Position, current_price: Decimal) -> None:
+        """Close the losing side of a cycle"""
+        target_price = self._close_losing_side_policy.get_target_price(position)
+        logger.info(
+            "Closing %s position %s at %s (target: %s, avg: %s)",
+            position.side.value,
+            position.id,
+            current_price,
+            target_price,
+            position.avg_price,
+        )
+
+        cycle = self._cycle_manager.get_cycle(position.cycle_id)
+        if cycle is None:
+            logger.error("Cycle not found for position %s", position.id)
+            return
+
+        # Calculate total quantity from all trades
+        total_qty = sum((t.quantity for t in position.trades), Decimal("0"))
+
+        if position.side == PositionSide.BUY:
+            # Sell what we bought
+            trade = self._exchange.place_market_order(
+                pair=cycle.pair,
+                side=TradeSide.SELL,
+                quantity=total_qty,
+            )
+            # Calculate P&L
+            sell_value = trade.price * trade.quantity - trade.fee
+            buy_cost = sum(t.price * t.quantity + t.fee for t in position.trades)
+            pnl = sell_value - buy_cost
+
+            if pnl >= 0:
+                self._inventory_manager.add_profit_quote(cycle.pair, pnl)
+            else:
+                self._inventory_manager.deduct_loss_quote(cycle.pair, abs(pnl))
+        else:
+            # Buy back what we sold
+            trade = self._exchange.place_market_order(
+                pair=cycle.pair,
+                side=TradeSide.BUY,
+                quantity=total_qty,
+            )
+            # Calculate P&L in BTC terms
+            fee_in_btc = trade.fee if trade.fee_asset == "BTC" else Decimal("0")
+            btc_received = trade.quantity - fee_in_btc
+            btc_sold = sum(t.quantity for t in position.trades)
+            pnl = btc_received - btc_sold  # Negative if loss
+
+            if pnl >= 0:
+                self._inventory_manager.add_profit_base(cycle.pair, pnl)
+            else:
+                self._inventory_manager.deduct_loss_base(cycle.pair, abs(pnl))
+
+        position.trades.append(trade)
+        position.status = PositionStatus.CLOSED_BREAKEVEN  # TODO: better status name
+        self._cycle_manager.update_position(position)
+        self._notifier.notify_position_closed(position)
 
         # Release inventory reservation
         self._inventory_manager.release_reservation(

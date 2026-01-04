@@ -20,8 +20,8 @@ class Notifier(ABC):
         ...
 
     @abstractmethod
-    def notify_breakeven_closed(self, position: Position) -> None:
-        """Notify that a position closed at breakeven"""
+    def notify_position_closed(self, position: Position) -> None:
+        """Notify that a position was closed"""
         ...
 
     @abstractmethod

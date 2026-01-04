@@ -30,12 +30,12 @@ class ConsoleNotifier(Notifier):
             asset,
         )
 
-    def notify_breakeven_closed(self, position: Position) -> None:
+    def notify_position_closed(self, position: Position) -> None:
         side = position.side.value.upper()
         logger.info(
-            "[BREAKEVEN] %s-side closed at POC %s",
+            "[CLOSED] %s-side at avg_price %s",
             side,
-            position.entry_price,
+            position.avg_price,
         )
 
     def notify_cycle_completed(self, cycle: Cycle) -> None:

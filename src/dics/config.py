@@ -36,7 +36,15 @@ class StrategyConfig(BaseModel):
     )
     profit_target_pct: Decimal = Field(
         default=Decimal("5.0"),
-        description="Price move from POC to take profit",
+        description="Price move from entry to take profit (winning side)",
+    )
+    lose_side_target_pct: Decimal = Field(
+        default=Decimal("0.0"),
+        description="Target % for losing side: 0=breakeven, 1=1% profit, -1=accept 1% loss",
+    )
+    lose_side_tolerance_pct: Decimal = Field(
+        default=Decimal("0.1"),
+        description="Price tolerance for matching target (0.1%)",
     )
     max_cycles: int = Field(
         default=10,
