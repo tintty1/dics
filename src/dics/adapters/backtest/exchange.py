@@ -61,12 +61,15 @@ class BacktestExchange(Exchange):
             raise ValueError(f"No price set for {pair}")
 
         price = self._prices[pair]
-        fee = quantity * price * self._fee_rate
 
-        # Determine fee asset based on side
+        # Calculate fee in the asset received
         if side == TradeSide.BUY:
-            fee_asset = pair.replace("USDT", "").replace("BUSD", "")  # Base asset
+            # Buying base asset, fee deducted from base received
+            fee = quantity * self._fee_rate  # Fee in base asset (BTC)
+            fee_asset = pair.replace("USDT", "").replace("BUSD", "")
         else:
+            # Selling base asset, fee deducted from quote received
+            fee = quantity * price * self._fee_rate  # Fee in quote asset (USDT)
             fee_asset = "USDT"
 
         return Trade(

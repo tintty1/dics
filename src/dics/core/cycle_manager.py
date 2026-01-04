@@ -110,7 +110,12 @@ class CycleManager:
         position: Position,
         profit: Decimal,
     ) -> Position:
-        """Record that a position hit profit target"""
+        """
+        Record that a position hit profit target.
+
+        When one side takes profit, the other side becomes the loser
+        and transitions from VIRTUAL to OPEN.
+        """
         if position.side == PositionSide.BUY:
             position.profit_quote = profit
         else:
@@ -118,6 +123,19 @@ class CycleManager:
 
         position.status = PositionStatus.PROFIT_TAKEN
         self._position_repo.update(position)
+
+        # Mark the losing side as OPEN
+        cycle = self._cycle_repo.get(position.cycle_id)
+        if cycle:
+            if position.side == PositionSide.BUY:
+                losing_side = cycle.sell_side
+            else:
+                losing_side = cycle.buy_side
+
+            if losing_side and losing_side.status == PositionStatus.VIRTUAL:
+                losing_side.status = PositionStatus.OPEN
+                self._position_repo.update(losing_side)
+
         return position
 
     def record_breakeven_close(self, position: Position) -> Position:
