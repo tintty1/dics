@@ -166,7 +166,8 @@ class StrategyEngine:
     def _take_profit(self, position: Position, current_price: Decimal) -> None:
         """Execute trade to take profit on winning side"""
         logger.info(
-            "Taking profit on %s position %s at %s",
+            "Cycle (%s): Taking profit on %s position %s at %s",
+            position.cycle_id,
             position.side.value,
             position.id,
             current_price,
@@ -272,7 +273,8 @@ class StrategyEngine:
         """Close the losing side of a cycle"""
         target_price = self._close_losing_side_policy.get_target_price(position)
         logger.info(
-            "Closing %s position %s at %s (target: %s, avg: %s)",
+            "Cycle (%s): Closing %s position %s at %s (target: %s, avg: %s)",
+            position.cycle_id,
             position.side.value,
             position.id,
             current_price,
