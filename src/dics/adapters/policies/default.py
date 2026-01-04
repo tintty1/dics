@@ -41,6 +41,49 @@ class NoAveragingPolicy(AveragingPolicy):
     ) -> bool:
         return False
 
+    def get_quantity(
+        self,
+        position: Position,
+        current_price: Decimal,
+    ) -> Decimal:
+        # Never called since should_average_in always returns False
+        return Decimal("0")
+
+
+class FixedQuantityAveragingPolicy(AveragingPolicy):
+    """Average in with same quantity as original position"""
+
+    def __init__(self, trigger_pct: Decimal = Decimal("2.0")) -> None:
+        """
+        Args:
+            trigger_pct: Price move from avg_price to trigger averaging (e.g., 2%)
+        """
+        self._trigger_pct = trigger_pct
+
+    def should_average_in(
+        self,
+        position: Position,
+        current_price: Decimal,
+        update: PriceUpdate,
+    ) -> bool:
+        avg_price = position.avg_price
+        move_pct = abs((current_price - avg_price) / avg_price) * 100
+
+        if position.side == PositionSide.BUY:
+            # Buy side: average in when price drops further
+            return current_price < avg_price and move_pct >= self._trigger_pct
+        else:
+            # Sell side: average in when price rises further
+            return current_price > avg_price and move_pct >= self._trigger_pct
+
+    def get_quantity(
+        self,
+        position: Position,
+        current_price: Decimal,
+    ) -> Decimal:
+        # Use same quantity as original position
+        return position.quantity
+
 
 class TargetCloseLosingSidePolicy(CloseLosingSidePolicy):
     """

@@ -5,6 +5,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from dics.adapters.policies.default import (
+    NoAveragingPolicy,
+    SpacingCycleOpenPolicy,
+    TargetCloseLosingSidePolicy,
+)
 from dics.config import StrategyConfig
 from dics.core.strategy_engine import StrategyEngine
 from dics.domain.value_objects import PositionSide, PositionStatus, PriceUpdate
@@ -45,6 +50,7 @@ def data_feed():
 def clock():
     mock = Mock()
     from datetime import UTC, datetime
+
     mock.now.return_value = datetime.now(UTC)
     return mock
 
@@ -65,9 +71,34 @@ def config():
 
 
 @pytest.fixture
+def cycle_open_policy(config):
+    return SpacingCycleOpenPolicy(spacing_pct=config.cycle_spacing_pct)
+
+
+@pytest.fixture
+def averaging_policy():
+    return NoAveragingPolicy()
+
+
+@pytest.fixture
+def close_losing_side_policy():
+    return TargetCloseLosingSidePolicy(target_pct=Decimal("0"), tolerance_pct=Decimal("0.1"))
+
+
+@pytest.fixture
 def engine(
-    cycle_manager, inventory_manager, poc_calculator,
-    position_sizer, exchange, data_feed, clock, notifier, config
+    cycle_manager,
+    inventory_manager,
+    poc_calculator,
+    position_sizer,
+    exchange,
+    data_feed,
+    clock,
+    notifier,
+    config,
+    cycle_open_policy,
+    averaging_policy,
+    close_losing_side_policy,
 ):
     return StrategyEngine(
         cycle_manager=cycle_manager,
@@ -79,6 +110,9 @@ def engine(
         clock=clock,
         notifier=notifier,
         config=config,
+        cycle_open_policy=cycle_open_policy,
+        averaging_policy=averaging_policy,
+        close_losing_side_policy=close_losing_side_policy,
     )
 
 
@@ -128,15 +162,16 @@ class TestProfitTargets:
         assert engine._hit_profit_target(position, Decimal("96000")) is False
 
 
-class TestBreakeven:
-    def test_at_breakeven_when_price_returns_to_poc(self, engine):
+class TestCloseLosingSide:
+    def test_should_close_when_price_returns_to_target(self, close_losing_side_policy):
         cycle = make_cycle(poc=Decimal("100000"))
         position = cycle.buy_side
-        position.status = PositionStatus.PROFIT_TAKEN  # Other side took profit
+        position.status = PositionStatus.OPEN
 
-        # Exactly at POC
-        assert engine._at_breakeven(position, Decimal("100000")) is True
-        # Within 0.1% tolerance
-        assert engine._at_breakeven(position, Decimal("100050")) is True
-        # Outside tolerance
-        assert engine._at_breakeven(position, Decimal("100200")) is False
+        # Policy is configured with target_pct=0 (breakeven), tolerance=0.1%
+        # Buy side closes when price rises back to avg_price
+        assert close_losing_side_policy.should_close(position, Decimal("100000")) is True
+        # Within tolerance (0.1% = 100 on 100k)
+        assert close_losing_side_policy.should_close(position, Decimal("99910")) is True
+        # Below tolerance - don't close yet
+        assert close_losing_side_policy.should_close(position, Decimal("99800")) is False

@@ -78,7 +78,20 @@ def make_cycle(
 def make_trades(prices: list[Decimal]) -> list[TradeData]:
     """Create trade data for POC calculation"""
     now = datetime.now(UTC)
-    return [
-        TradeData(price=p, quantity=Decimal("1"), timestamp=now)
-        for p in prices
-    ]
+    return [TradeData(price=p, quantity=Decimal("1"), timestamp=now) for p in prices]
+
+
+def make_position(
+    side: PositionSide = PositionSide.BUY,
+    entry_price: Decimal = Decimal("100000"),
+    quantity: Decimal = Decimal("0.1"),
+    status: PositionStatus = PositionStatus.VIRTUAL,
+) -> Position:
+    return Position(
+        id="pos-1",
+        cycle_id="cycle-1",
+        side=side,
+        entry_price=entry_price,
+        quantity=quantity,
+        status=status,
+    )

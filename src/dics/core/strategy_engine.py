@@ -235,19 +235,18 @@ class StrategyEngine:
             logger.error("Cycle not found for position %s", position.id)
             return
 
-        # TODO: Determine size for averaging trade
-        # For now, use same quantity as original
-        avg_qty = position.quantity
+        avg_qty = self._averaging_policy.get_quantity(position, current_price)
+        if avg_qty <= 0:
+            logger.warning("Averaging quantity is zero, skipping")
+            return
 
         if position.side == PositionSide.BUY:
-            # Buy more at lower price
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
                 side=TradeSide.BUY,
                 quantity=avg_qty,
             )
         else:
-            # Sell more at higher price
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
                 side=TradeSide.SELL,

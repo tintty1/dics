@@ -34,6 +34,15 @@ class AveragingPolicy(ABC):
         """Return True if we should add a trade to this losing position"""
         ...
 
+    @abstractmethod
+    def get_quantity(
+        self,
+        position: Position,
+        current_price: Decimal,
+    ) -> Decimal:
+        """Calculate quantity for the averaging trade"""
+        ...
+
 
 class CloseLosingSidePolicy(ABC):
     """Decides when to close the losing side of a cycle"""
