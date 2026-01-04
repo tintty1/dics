@@ -17,15 +17,15 @@ The strategy does **not predict direction**. Instead, it:
 
 ## Parameters
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `volume_profile_lookback` | Period for POC calculation | 3 days |
-| `cycle_spacing_pct` | Price move from last cycle to trigger new cycle | 5% |
-| `profit_target_pct` | Price move from POC to take profit | 5% |
-| `max_cycles` | Maximum concurrent cycles per pair (N) | 10 |
-| `min_usdt_reserve` | Minimum USDT to keep (never trade below this) | Configurable |
-| `min_btc_reserve` | Minimum BTC to keep (never trade below this) | Configurable |
-| `pairs` | Trading pairs to run strategy on | ["BTCUSDT"] |
+| Parameter                 | Description                                     | Default      |
+| ------------------------- | ----------------------------------------------- | ------------ |
+| `volume_profile_lookback` | Period for POC calculation                      | 3 days       |
+| `cycle_spacing_pct`       | Price move from last cycle to trigger new cycle | 5%           |
+| `profit_target_pct`       | Price move from POC to take profit              | 5%           |
+| `max_cycles`              | Maximum concurrent cycles per pair (N)          | 10           |
+| `min_usdt_reserve`        | Minimum USDT to keep (never trade below this)   | Configurable |
+| `min_btc_reserve`         | Minimum BTC to keep (never trade below this)    | Configurable |
+| `pairs`                   | Trading pairs to run strategy on                | ["BTCUSDT"]  |
 
 ---
 
@@ -39,14 +39,14 @@ For a trading pair (e.g., BTCUSDT):
    - **Buy-side**: virtual long (profits in USDT)
    - **Sell-side**: virtual short (profits in BTC)
 4. When price moves away, **one side takes profit** (real trade)
-5. When price returns to POC, **other side closes at breakeven** (real trade)
+5. When price returns to POC, **other side (losing side) closes at breakeven** (real trade) - breakeven is default exit, could be +/-a%
 6. Net result: one inventory grows, the other stays flat
 
 ### Virtual vs Real Trades
 
 - **Cycle open**: Virtual trades only (accounting entries, no fees)
 - **Profit taking**: Real trade executed
-- **Breakeven close**: Real trade executed
+- **Losing side close**: Real trade executed
 - **Stuck cycle close**: Real trade executed (manual)
 
 ---
@@ -89,8 +89,8 @@ Point of Control (POC) is determined using **volume profile analysis**.
 
 ### Step 3: Price Returns to POC
 
-- Losing side executes real trade to close at POC (breakeven)
-- No profit or loss on this side
+- Losing side executes real trade to close at POC (breakeven - default exit)
+- No profit or loss on this side if use breakeven
 
 ### Step 4: Cycle Complete
 
@@ -136,7 +136,7 @@ Mechanism:
 2. Price rises to POC + profit_target_pct
 3. Execute real SELL at target price
 4. USDT inventory grows by the profit amount
-5. If price drops first, wait for return to POC to close at breakeven
+5. If price drops first, wait for return to POC to close at configurable profit (breakeven as default)
 
 Profit is realized as **USDT**.
 
@@ -152,7 +152,7 @@ Mechanism:
 2. Price falls to POC - profit_target_pct
 3. Execute real BUY at target price (acquire BTC cheaper than POC)
 4. BTC inventory grows (you bought more BTC with same USDT value)
-5. If price rises first, wait for return to POC to close at breakeven
+5. If price rises first, wait for return to POC to close at configured profit (0 for breakeven)
 
 Profit is realized as **additional BTC**, not USDT.
 
@@ -226,10 +226,10 @@ Cycle 1: 1.1 BTC / 10 = 0.11 BTC per side
 
 Inventory is tracked **separately per asset**, independent of account balance.
 
-| Asset | Tracks | Grows From |
-|-------|--------|------------|
-| USDT Inventory | Available USDT for trading | Buy-side profits |
-| BTC Inventory | Available BTC for trading | Sell-side profits |
+| Asset          | Tracks                     | Grows From        |
+| -------------- | -------------------------- | ----------------- |
+| USDT Inventory | Available USDT for trading | Buy-side profits  |
+| BTC Inventory  | Available BTC for trading  | Sell-side profits |
 
 ### Why Separate Tracking?
 
@@ -372,12 +372,12 @@ Add more pairs as needed. Each pair requires its own inventory allocation.
 
 ### What Can Go Wrong
 
-| Risk | Impact | Mitigation |
-|------|--------|------------|
-| Long unidirectional trend | Cycles stuck, capital locked | Manual close, accept loss |
-| Low volatility | Fewer completed cycles, lower returns | Strategy still works, just slower |
-| Exchange issues | Trades not executed | Use reliable exchange, monitor |
-| POC calculation error | Poor entry points | Validate volume profile data |
+| Risk                      | Impact                                | Mitigation                        |
+| ------------------------- | ------------------------------------- | --------------------------------- |
+| Long unidirectional trend | Cycles stuck, capital locked          | Manual close, accept loss         |
+| Low volatility            | Fewer completed cycles, lower returns | Strategy still works, just slower |
+| Exchange issues           | Trades not executed                   | Use reliable exchange, monitor    |
+| POC calculation error     | Poor entry points                     | Validate volume profile data      |
 
 ### What Cannot Happen (By Design)
 
@@ -392,11 +392,11 @@ Add more pairs as needed. Each pair requires its own inventory allocation.
 
 Performance depends on **volatility**, not direction.
 
-| Market Condition | Expected Monthly Return |
-|------------------|------------------------|
-| High volatility, ranging | 2-4% |
-| Medium volatility | 1-2% |
-| Low volatility | 0.5-1% |
+| Market Condition            | Expected Monthly Return                  |
+| --------------------------- | ---------------------------------------- |
+| High volatility, ranging    | 2-4%                                     |
+| Medium volatility           | 1-2%                                     |
+| Low volatility              | 0.5-1%                                   |
 | Strong trend (cycles stuck) | Variable (depends on stuck cycle losses) |
 
 ### Realistic Annual Range
@@ -418,6 +418,6 @@ DICS is a **cycle-based, dual-inventory strategy** designed to:
 - Survive all market regimes without blow-up risk
 - Compound gains into larger position sizes
 
-**Core principle:** Open virtual trades at POC, take real profits when price moves, close at breakeven when price returns. Net result is inventory growth on the winning side.
+**Core principle:** Open virtual trades at POC, take real profits when price moves, close at configured profit (breakeven as default) when price returns. Net result is inventory growth on the winning side +/- configured profit on losing side.
 
 It is suitable for **long-running, systematic deployment**, not short-term speculation.

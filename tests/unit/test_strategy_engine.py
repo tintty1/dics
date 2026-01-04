@@ -117,7 +117,7 @@ def engine(
 
 
 class TestShouldOpenCycle:
-    def test_first_cycle_always_opens(self, engine, cycle_manager, position_sizer):
+    def test_first_cycle_always_opens(self, engine: StrategyEngine, cycle_manager, position_sizer):
         cycle_manager.get_last_cycle.return_value = None
         position_sizer.can_open_cycle.return_value = True
 
@@ -143,7 +143,7 @@ class TestShouldOpenCycle:
 
 
 class TestProfitTargets:
-    def test_buy_side_hits_target_when_price_rises(self, engine):
+    def test_buy_side_hits_target_when_price_rises(self, engine: StrategyEngine):
         cycle = make_cycle(poc=Decimal("100000"))
         position = cycle.buy_side
 
