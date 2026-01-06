@@ -35,6 +35,8 @@ class TestCreateCycle:
             poc=poc,
             buy_quantity=Decimal("0.1"),
             sell_quantity=Decimal("0.1"),
+            reserved_base=Decimal("0.1"),
+            reserved_quote=Decimal("10000"),
             timestamp=datetime.now(UTC),
         )
 
@@ -45,6 +47,8 @@ class TestCreateCycle:
         assert cycle.sell_side.status == PositionStatus.VIRTUAL
         assert cycle.buy_side.side == PositionSide.BUY
         assert cycle.sell_side.side == PositionSide.SELL
+        assert cycle.reserved_base == Decimal("0.1")
+        assert cycle.reserved_quote == Decimal("10000")
 
         cycle_repo.save.assert_called_once()
         assert position_repo.save.call_count == 2

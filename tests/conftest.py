@@ -36,8 +36,6 @@ def make_inventory(
         quote_asset="USDT",
         base_total=base,
         quote_total=quote,
-        base_available=base,
-        quote_available=quote,
         base_reserve=Decimal("0.1"),
         quote_reserve=Decimal("10000"),
     )
@@ -47,6 +45,8 @@ def make_cycle(
     pair: str = "BTCUSDT",
     poc: Decimal = Decimal("100000"),
     status: CycleStatus = CycleStatus.OPEN,
+    reserved_base: Decimal = Decimal("0.1"),
+    reserved_quote: Decimal = Decimal("10000"),
 ) -> Cycle:
     buy_pos = Position(
         id="pos-buy-1",
@@ -72,6 +72,8 @@ def make_cycle(
         status=status,
         buy_side=buy_pos,
         sell_side=sell_pos,
+        reserved_base=reserved_base,
+        reserved_quote=reserved_quote,
     )
 
 

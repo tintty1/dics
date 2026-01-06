@@ -46,6 +46,10 @@ class StrategyConfig(BaseModel):
         default=Decimal("0.1"),
         description="Price tolerance for matching target (0.1%)",
     )
+    lose_side_auto_close_days: int | None = Field(
+        default=None,
+        description="Auto-close losing side after N days (None = disabled)",
+    )
     max_cycles: int = Field(
         default=10,
         description="Maximum concurrent cycles per pair",

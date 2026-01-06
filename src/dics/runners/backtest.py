@@ -72,6 +72,7 @@ class BacktestRunner:
         cycle_spacing_pct: Decimal = Decimal("5"),
         profit_target_pct: Decimal = Decimal("5"),
         lose_side_target_pct: Decimal = Decimal("0"),
+        lose_side_auto_close_days: int | None = None,
         max_cycles: int = 10,
         fee_rate: Decimal = Decimal("0.001"),
         averaging_enabled: bool = False,
@@ -88,6 +89,7 @@ class BacktestRunner:
         self.cycle_spacing_pct = cycle_spacing_pct
         self.profit_target_pct = profit_target_pct
         self.lose_side_target_pct = lose_side_target_pct
+        self.lose_side_auto_close_days = lose_side_auto_close_days
         self.max_cycles = max_cycles
         self.fee_rate = fee_rate
         self.averaging_enabled = averaging_enabled
@@ -182,6 +184,7 @@ class BacktestRunner:
         close_policy = TargetCloseLosingSidePolicy(
             target_pct=self.lose_side_target_pct,
             tolerance_pct=Decimal("0.1"),
+            auto_close_days=self.lose_side_auto_close_days,
         )
 
         # Initialize inventory
@@ -195,12 +198,13 @@ class BacktestRunner:
             quote_asset=quote_asset,
             base_total=self.initial_base,
             quote_total=self.initial_quote,
-            base_available=self.initial_base,
-            quote_available=self.initial_quote,
             base_reserve=Decimal("0"),
             quote_reserve=Decimal("0"),
         )
         inventory_repo.save(initial_inventory)
+
+        # Connect inventory manager to cycle manager for computing available
+        inventory_manager.set_cycle_manager(cycle_manager)
 
         # Create engine
         engine = StrategyEngine(
@@ -244,6 +248,18 @@ class BacktestRunner:
         final_inventory = inventory_repo.get(self.pair)
         if not final_inventory:
             raise ValueError("Failed to get final inventory")
+
+        # Get available amounts (real - reserved from open cycles)
+        available_base, available_quote = inventory_manager.get_available(self.pair)
+
+        # Debug: print inventory details
+        logger.info(
+            "Final inventory: base_total=%s, base_available=%s, quote_total=%s, quote_available=%s",
+            final_inventory.base_total,
+            available_base,
+            final_inventory.quote_total,
+            available_quote,
+        )
 
         all_cycles = cycle_repo.get_all()
         completed = [c for c in all_cycles if c.status == CycleStatus.COMPLETED]
@@ -390,6 +406,13 @@ def parse_args() -> argparse.Namespace:
         help="Losing side target: 0=breakeven, 1=1%% profit, -1=accept 1%% loss",
     )
     parser.add_argument(
+        "--auto-close-days",
+        type=int,
+        default=None,
+        dest="lose_side_auto_close_days",
+        help="Auto-close losing side after N days (default: disabled)",
+    )
+    parser.add_argument(
         "--max-cycles",
         type=int,
         default=10,
@@ -483,6 +506,7 @@ def main() -> int:
         cycle_spacing_pct=args.cycle_spacing_pct,
         profit_target_pct=args.profit_target_pct,
         lose_side_target_pct=args.lose_side_target_pct,
+        lose_side_auto_close_days=args.lose_side_auto_close_days,
         max_cycles=args.max_cycles,
         fee_rate=args.fee_rate,
         averaging_enabled=args.averaging_enabled,

@@ -1,5 +1,6 @@
 """Default policy implementations"""
 
+from datetime import timedelta
 from decimal import Decimal
 
 from dics.domain.entities import Cycle, Position
@@ -93,26 +94,53 @@ class TargetCloseLosingSidePolicy(CloseLosingSidePolicy):
     - 0% = breakeven (return to avg_price)
     - 1% = close at 1% profit
     - -1% = close at 1% loss (accept small loss to free up capital)
+
+    Optional auto-close after N days to prevent cycles from being stuck forever.
     """
 
-    def __init__(self, target_pct: Decimal, tolerance_pct: Decimal = Decimal("0.1")) -> None:
+    def __init__(
+        self,
+        target_pct: Decimal,
+        tolerance_pct: Decimal = Decimal("0.1"),
+        auto_close_days: int | None = None,
+    ) -> None:
+        """
+        Args:
+            target_pct: Target price move % from avg_price to close
+            tolerance_pct: Price tolerance for matching target
+            auto_close_days: Auto-close position after N days (None = disabled)
+        """
         self._target_pct = target_pct
         self._tolerance_pct = tolerance_pct
+        self._auto_close_days = auto_close_days
 
     def should_close(
         self,
         position: Position,
         current_price: Decimal,
+        cycle: Cycle | None = None,
+        current_time=None,
     ) -> bool:
+        # Check price target first (most common case, no cycle lookup needed)
         target_price = self.get_target_price(position)
         tolerance = target_price * (self._tolerance_pct / 100)
 
         if position.side == PositionSide.BUY:
             # Buy side loses when price drops, close when price rises back
-            return current_price >= target_price - tolerance
+            if current_price >= target_price - tolerance:
+                return True
         else:
             # Sell side loses when price rises, close when price drops back
-            return current_price <= target_price + tolerance
+            if current_price <= target_price + tolerance:
+                return True
+
+        # Check auto-close by cycle age (only if price target not met)
+        if self._auto_close_days is not None and cycle is not None and current_time is not None:
+            age = current_time - cycle.created_at
+            if age >= timedelta(days=self._auto_close_days):
+                return True
+
+        return False
 
     def get_target_price(self, position: Position) -> Decimal:
         """Calculate target price based on avg_price and target_pct"""

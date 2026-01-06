@@ -73,6 +73,10 @@ class Cycle:
     buy_side: Position | None = None
     sell_side: Position | None = None
 
+    # Reserved amounts for this cycle (set at cycle open)
+    reserved_base: Decimal = Decimal("0")  # BTC reserved for buy-side to sell
+    reserved_quote: Decimal = Decimal("0")  # USDT reserved for sell-side to spend
+
     completed_at: datetime | None = None
 
     def is_open(self) -> bool:
@@ -89,31 +93,23 @@ class Cycle:
 
 @dataclass
 class Inventory:
-    """Tracked inventory for a trading pair"""
+    """Real balance for a trading pair.
+
+    This tracks the actual assets owned (like exchange balance).
+    Available amounts are computed by subtracting reservations from open cycles.
+    """
 
     id: str
     pair: str
     base_asset: str  # e.g., "BTC"
     quote_asset: str  # e.g., "USDT"
 
-    # Total inventory (includes locked in cycles)
+    # Real balance (actual assets owned, changes only on executed trades)
     base_total: Decimal
     quote_total: Decimal
 
-    # Available (not locked in open cycles)
-    base_available: Decimal
-    quote_available: Decimal
-
-    # Reserved minimums
+    # Reserved minimums (never trade below these)
     base_reserve: Decimal = Decimal("0")
     quote_reserve: Decimal = Decimal("0")
 
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-    def can_allocate_base(self, amount: Decimal) -> bool:
-        """Check if we can allocate base asset without hitting reserve"""
-        return (self.base_available - amount) >= self.base_reserve
-
-    def can_allocate_quote(self, amount: Decimal) -> bool:
-        """Check if we can allocate quote asset without hitting reserve"""
-        return (self.quote_available - amount) >= self.quote_reserve

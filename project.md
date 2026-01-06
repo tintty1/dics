@@ -97,7 +97,7 @@ VIRTUAL ──────────────────┬─────
    │  other side profits  │
    │  (this side loses)   │
    ▼                      │
- OPEN ────────────────────┴──────────────────────────────────────> CLOSED_BREAKEVEN
+ OPEN ────────────────────┴──────────────────────────────────────> CLOSED
    │                                                                   (loser)
    │ (can average in)                    price returns to target
    │                                     (execute real trade to close)
@@ -124,7 +124,7 @@ class Cycle:
 
 #### `Inventory`
 
-Tracked inventory for a trading pair.
+Tracks the **real balance** (actual exchange balance). Available amounts are derived from open cycle reservations.
 
 ```python
 @dataclass
@@ -133,13 +133,78 @@ class Inventory:
     pair: str
     base_asset: str          # e.g., "BTC"
     quote_asset: str         # e.g., "USDT"
-    base_total: Decimal      # Including locked in cycles
-    quote_total: Decimal
-    base_available: Decimal  # Not locked
-    quote_available: Decimal
+    base_total: Decimal      # Real balance (actual BTC owned)
+    quote_total: Decimal     # Real balance (actual USDT owned)
     base_reserve: Decimal    # Never trade below this
     quote_reserve: Decimal
+
 ```
+
+### Inventory Accounting Model
+
+The strategy uses a **real + virtual inventory** model:
+
+- **Real balance**: Actual assets owned (changes only on executed trades)
+- **Virtual inventory**: Per-cycle simulated positions (what each side "holds")
+
+#### Example: Complete Cycle Walkthrough
+
+**Initial state:**
+
+```
+Real Balance: 100,000 USDT, 1.0 BTC
+```
+
+**Step 1: Cycle opens at POC = $100,000**
+
+No trades execute yet. Both sides are VIRTUAL. We reserve assets for both outcomes:
+
+- Buy-side reserves: 0.1 BTC (will sell if price rises)
+- Sell-side reserves: 10,000 USDT (will spend if price drops)
+
+```
+Real Balance: 100,000 USDT, 1.0 BTC (unchanged - no trades yet)
+
+Virtual Inventories (what each side "holds"):
+  Buy-side:  90,000 USDT, 0.1 BTC  (reserved 10k USDT worth of BTC to sell)
+  Sell-side: 10,000 USDT, 0.9 BTC  (reserved 10k USDT to buy BTC)
+
+Available for new cycles: 90,000 USDT, 0.9 BTC
+```
+
+**Step 2: Price rises to $105,000 → Buy-side takes profit**
+
+Buy-side wins! Execute real trade: Sell 0.1 BTC at $105,000 → receive 10,500 USDT (minus fees)
+
+```
+Real Balance: 110,500 USDT, 0.9 BTC  ← actual trade executed!
+
+Buy-side: PROFIT_TAKEN (closed with +500 USDT profit)
+Sell-side: now OPEN (waiting to close, still has 10k USDT reserved)
+
+Available for new cycles: 100,500 USDT, 0.9 BTC
+```
+
+**Step 3: Price returns to $100,000 → Sell-side closes at breakeven**
+
+Sell-side closes. Execute real trade: Buy 0.1 BTC at $100,000 → spend 10,000 USDT
+
+```
+Real Balance: 100,500 USDT, 1.0 BTC  ← profit locked in!
+
+Cycle COMPLETED. Net profit: +500 USDT
+Both sides closed, no more reservations.
+
+Available for new cycles: 100,500 USDT, 1.0 BTC
+```
+
+#### Key Principles
+
+1. **Real balance only changes on executed trades** - not on cycle open/close
+2. **Reservations track "locked" assets** - assets committed to open cycles
+3. **Available = Real - Reserved** - computed dynamically from open cycles
+4. **Each cycle side has virtual inventory** - simulates the outcome if that side wins
+5. **Winner executes trade, loser releases reservation** - only one side ever trades to close
 
 ### Value Objects (immutable, no identity)
 
@@ -153,7 +218,7 @@ class PositionStatus(Enum):
     VIRTUAL = "virtual"           # No real trade yet
     OPEN = "open"                 # Has trades, at loss
     PROFIT_TAKEN = "profit_taken" # Winner closed
-    CLOSED_BREAKEVEN = "closed_breakeven"
+    CLOSED = "closed"
     CLOSED_MANUAL = "closed_manual"
 
 class PositionSide(Enum):
@@ -344,17 +409,19 @@ class CycleManager:
 
 ### `InventoryManager`
 
-Tracks inventory allocation and profits.
+Tracks real balance and computes available amounts from open cycle reservations.
 
 ```python
 class InventoryManager:
-    def reserve_for_cycle(pair, base_qty, quote_qty) -> None
-    def release_reservation(pair, base_qty, quote_qty) -> None
-    def add_profit_quote(pair, amount) -> None  # USDT profit
-    def add_profit_base(pair, amount) -> None   # BTC profit
-    def deduct_loss_quote(pair, amount) -> None
-    def deduct_loss_base(pair, amount) -> None
+    def get_real_balance(pair) -> tuple[Decimal, Decimal]  # (base, quote)
+    def get_available(pair) -> tuple[Decimal, Decimal]     # real - reserved
+    def add_base(pair, amount) -> None      # From trade (bought BTC)
+    def add_quote(pair, amount) -> None     # From trade (sold BTC for USDT)
+    def deduct_base(pair, amount) -> None   # From trade (sold BTC)
+    def deduct_quote(pair, amount) -> None  # From trade (spent USDT)
 ```
+
+**Note:** Reservations are computed by summing `reserved_base` and `reserved_quote` from all open cycles via `CycleManager.get_total_reserved(pair)`.
 
 ### `POCCalculator`
 

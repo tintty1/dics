@@ -34,6 +34,17 @@ class CycleManager:
         """Count open cycles for a pair"""
         return len(self.get_open_cycles(pair))
 
+    def get_total_reserved(self, pair: str) -> tuple[Decimal, Decimal]:
+        """Get total reserved amounts across all open cycles.
+
+        Returns:
+            Tuple of (reserved_base, reserved_quote)
+        """
+        open_cycles = self.get_open_cycles(pair)
+        reserved_base = sum((c.reserved_base for c in open_cycles), Decimal("0"))
+        reserved_quote = sum((c.reserved_quote for c in open_cycles), Decimal("0"))
+        return (reserved_base, reserved_quote)
+
     def get_last_cycle(self, pair: str) -> Cycle | None:
         """Get most recently opened cycle for a pair"""
         return self._cycle_repo.get_last_by_pair(pair)
@@ -62,9 +73,21 @@ class CycleManager:
         poc: POC,
         buy_quantity: Decimal,
         sell_quantity: Decimal,
+        reserved_base: Decimal,
+        reserved_quote: Decimal,
         timestamp: datetime,
     ) -> Cycle:
-        """Create new cycle with virtual positions at POC"""
+        """Create new cycle with virtual positions at POC.
+
+        Args:
+            pair: Trading pair
+            poc: Point of Control
+            buy_quantity: BTC quantity for buy-side position
+            sell_quantity: BTC quantity for sell-side position
+            reserved_base: BTC reserved for this cycle (for buy-side to sell)
+            reserved_quote: USDT reserved for this cycle (for sell-side to spend)
+            timestamp: Creation time
+        """
         cycle_id = str(uuid.uuid4())
 
         # Create buy-side position (virtual long)
@@ -87,7 +110,7 @@ class CycleManager:
             status=PositionStatus.VIRTUAL,
         )
 
-        # Create cycle
+        # Create cycle with reservation tracking
         cycle = Cycle(
             id=cycle_id,
             pair=pair,
@@ -96,6 +119,8 @@ class CycleManager:
             status=CycleStatus.OPEN,
             buy_side=buy_position,
             sell_side=sell_position,
+            reserved_base=reserved_base,
+            reserved_quote=reserved_quote,
         )
 
         # Persist

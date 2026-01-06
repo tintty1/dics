@@ -122,18 +122,25 @@ class StrategyEngine:
         return self._cycle_open_policy.should_open(pair, current_price, last_cycle)
 
     def _open_new_cycle(self, pair: str) -> Cycle:
-        """Open a new cycle at current POC"""
+        """Open a new cycle at current POC.
+
+        Reservations are stored in the Cycle entity itself.
+        No inventory changes happen here - only when trades execute.
+        """
         poc = self._poc_calculator.calculate(pair)
         logger.info("Opening new cycle for %s at POC %s", pair, poc.price)
 
         base_qty, quote_qty = self._position_sizer.calculate_size(pair)
-        self._inventory_manager.reserve_for_cycle(pair, base_qty, quote_qty)
 
+        # Create cycle with reservation tracking
+        # No inventory changes yet - trades happen on profit/loss
         cycle = self._cycle_manager.create_cycle(
             pair=pair,
             poc=poc,
             buy_quantity=base_qty,
             sell_quantity=base_qty,
+            reserved_base=base_qty,
+            reserved_quote=quote_qty,
             timestamp=self._clock.now(),
         )
 
@@ -179,22 +186,38 @@ class StrategyEngine:
             return
 
         if position.side == PositionSide.BUY:
+            # Buy-side wins: sell reserved BTC, get USDT
+            # The BTC was reserved, now we sell it and get USDT back
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
                 side=TradeSide.SELL,
                 quantity=position.quantity,
             )
-            gross_profit = (trade.price - position.entry_price) * position.quantity
-            net_profit = gross_profit - trade.fee
+            sale_proceeds = trade.price * trade.quantity - trade.fee
+            original_value = position.entry_price * position.quantity
+            net_profit = sale_proceeds - original_value
             position.trades.append(trade)
 
             self._cycle_manager.record_profit_taken(position, net_profit)
-            self._inventory_manager.add_profit_quote(cycle.pair, net_profit)
+
+            # Inventory accounting:
+            # - Sold BTC, received USDT
+            # - Real balance changes: BTC decreases, USDT increases
+            self._inventory_manager.deduct_base(cycle.pair, position.quantity)
+            self._inventory_manager.add_quote(cycle.pair, sale_proceeds)
+
             self._notifier.notify_profit_taken(position, net_profit)
-            logger.info("Buy-side profit: %s USDT", net_profit)
+            logger.info(
+                "Buy-side profit: %s USDT (sold %s BTC for %s USDT)",
+                net_profit,
+                position.quantity,
+                sale_proceeds,
+            )
         else:
-            usdt_value = position.entry_price * position.quantity
-            btc_to_buy = usdt_value / current_price
+            # Sell-side wins: spend reserved USDT, get BTC
+            # The USDT was reserved, now we spend it and get BTC back
+            usdt_to_spend = position.entry_price * position.quantity
+            btc_to_buy = usdt_to_spend / current_price
 
             trade = self._exchange.place_market_order(
                 pair=cycle.pair,
@@ -202,13 +225,25 @@ class StrategyEngine:
                 quantity=btc_to_buy,
             )
             fee_in_btc = trade.fee if trade.fee_asset == "BTC" else Decimal("0")
-            net_btc_profit = trade.quantity - position.quantity - fee_in_btc
+            btc_received = trade.quantity - fee_in_btc
+            net_btc_profit = btc_received - position.quantity
             position.trades.append(trade)
 
             self._cycle_manager.record_profit_taken(position, net_btc_profit)
-            self._inventory_manager.add_profit_base(cycle.pair, net_btc_profit)
+
+            # Inventory accounting:
+            # - Spent USDT, received BTC
+            # - Real balance changes: USDT decreases, BTC increases
+            self._inventory_manager.deduct_quote(cycle.pair, usdt_to_spend)
+            self._inventory_manager.add_base(cycle.pair, btc_received)
+
             self._notifier.notify_profit_taken(position, net_btc_profit)
-            logger.info("Sell-side profit: %s BTC", net_btc_profit)
+            logger.info(
+                "Sell-side profit: %s BTC (spent %s USDT for %s BTC)",
+                net_btc_profit,
+                usdt_to_spend,
+                btc_received,
+            )
 
     # --- Averaging (Losing Side) ---
 
@@ -264,9 +299,14 @@ class StrategyEngine:
         """Check if any losing positions should be closed"""
         # Get OPEN positions (have trades, waiting to close)
         positions = self._cycle_manager.get_open_positions(pair)
+        current_time = self._clock.now()
 
         for position in positions:
-            if self._close_losing_side_policy.should_close(position, current_price):
+            # Only fetch cycle if needed for auto-close check
+            cycle = self._cycle_manager.get_cycle(position.cycle_id)
+            if self._close_losing_side_policy.should_close(
+                position, current_price, cycle, current_time
+            ):
                 self._close_losing_side(position, current_price)
 
     def _close_losing_side(self, position: Position, current_price: Decimal) -> None:
@@ -287,54 +327,63 @@ class StrategyEngine:
             logger.error("Cycle not found for position %s", position.id)
             return
 
-        # Calculate total quantity from all trades
+        # Calculate total quantity from all trades (may be 0 if no averaging)
         total_qty = sum((t.quantity for t in position.trades), Decimal("0"))
 
-        if position.side == PositionSide.BUY:
-            # Sell what we bought
-            trade = self._exchange.place_market_order(
-                pair=cycle.pair,
-                side=TradeSide.SELL,
-                quantity=total_qty,
-            )
-            # Calculate P&L
-            sell_value = trade.price * trade.quantity - trade.fee
-            buy_cost = sum(t.price * t.quantity + t.fee for t in position.trades)
-            pnl = sell_value - buy_cost
+        if total_qty > 0:
+            # Has actual trades from averaging - need to close them
+            if position.side == PositionSide.BUY:
+                # Buy-side loser with trades: sell what we bought
+                trade = self._exchange.place_market_order(
+                    pair=cycle.pair,
+                    side=TradeSide.SELL,
+                    quantity=total_qty,
+                )
+                # Calculate P&L
+                sell_value = trade.price * trade.quantity - trade.fee
+                buy_cost = sum(t.price * t.quantity + t.fee for t in position.trades)
+                pnl = sell_value - buy_cost
 
-            if pnl >= 0:
-                self._inventory_manager.add_profit_quote(cycle.pair, pnl)
+                # Real balance update: we sold BTC, got USDT
+                # Net effect on real balance is the P&L in USDT
+                if pnl >= 0:
+                    self._inventory_manager.add_quote(cycle.pair, pnl)
+                else:
+                    self._inventory_manager.deduct_quote(cycle.pair, abs(pnl))
+
+                position.trades.append(trade)
             else:
-                self._inventory_manager.deduct_loss_quote(cycle.pair, abs(pnl))
-        else:
-            # Buy back what we sold
-            trade = self._exchange.place_market_order(
-                pair=cycle.pair,
-                side=TradeSide.BUY,
-                quantity=total_qty,
-            )
-            # Calculate P&L in BTC terms
-            fee_in_btc = trade.fee if trade.fee_asset == "BTC" else Decimal("0")
-            btc_received = trade.quantity - fee_in_btc
-            btc_sold = sum(t.quantity for t in position.trades)
-            pnl = btc_received - btc_sold  # Negative if loss
+                # Sell-side loser with trades: buy back what we sold
+                trade = self._exchange.place_market_order(
+                    pair=cycle.pair,
+                    side=TradeSide.BUY,
+                    quantity=total_qty,
+                )
+                # Calculate P&L in BTC terms
+                fee_in_btc = trade.fee if trade.fee_asset == "BTC" else Decimal("0")
+                btc_received = trade.quantity - fee_in_btc
+                btc_sold = sum(t.quantity for t in position.trades)
+                pnl = btc_received - btc_sold  # Negative if loss
 
-            if pnl >= 0:
-                self._inventory_manager.add_profit_base(cycle.pair, pnl)
-            else:
-                self._inventory_manager.deduct_loss_base(cycle.pair, abs(pnl))
+                # Real balance update: we bought BTC, spent USDT
+                # Net effect on real balance is the P&L in BTC
+                if pnl >= 0:
+                    self._inventory_manager.add_base(cycle.pair, pnl)
+                else:
+                    self._inventory_manager.deduct_base(cycle.pair, abs(pnl))
 
-        position.trades.append(trade)
-        position.status = PositionStatus.CLOSED_BREAKEVEN  # TODO: better status name
+                position.trades.append(trade)
+        # If no trades (virtual position), just close without trading - no P&L
+        # No real balance changes needed - reservation is automatically released
+        # when cycle completes (available = real - open cycle reservations)
+
+        position.status = PositionStatus.CLOSED_BREAKEVEN
         self._cycle_manager.update_position(position)
         self._notifier.notify_position_closed(position)
 
-        # Release inventory reservation
-        self._inventory_manager.release_reservation(
-            cycle.pair,
-            position.quantity,
-            position.entry_price * position.quantity,
-        )
+        # No explicit reservation release needed!
+        # With the new model, available = real_balance - sum(open_cycle_reservations)
+        # When the cycle completes, its reservations are no longer counted.
 
         # Check if cycle is complete
         completed = self._cycle_manager.complete_cycle_if_done(cycle, self._clock.now())

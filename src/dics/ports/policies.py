@@ -1,6 +1,7 @@
 """Strategy policies - pluggable decision points"""
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from decimal import Decimal
 
 from dics.domain.entities import Cycle, Position
@@ -52,6 +53,8 @@ class CloseLosingSidePolicy(ABC):
         self,
         position: Position,
         current_price: Decimal,
+        cycle: Cycle | None = None,
+        current_time: datetime | None = None,
     ) -> bool:
         """Return True if the losing position should be closed"""
         ...
