@@ -12,7 +12,7 @@ DICS exploits the mean-reverting nature of price oscillations:
    - SELL side: profits when price falls (gains BTC)
 3. **Take Profit** - When price moves ±5% from POC, the winning side executes a real trade
 4. **Average In** (optional) - Losing side can add trades at better prices to improve avg entry
-5. **Close Losing Side** - When price returns to target (breakeven, profit, or accept loss)
+5. **Close Losing Side** - When price returns to target (breakeven, profit, or accept loss) or auto close after n days
 
 **Key Insight**: One side always wins. The strategy profits from volatility regardless of direction.
 
@@ -124,7 +124,7 @@ class Cycle:
 
 #### `Inventory`
 
-Tracks the **real balance** (actual exchange balance). Available amounts are derived from open cycle reservations.
+Tracks the **real balance** (actual exchange balance).
 
 ```python
 @dataclass
@@ -133,10 +133,12 @@ class Inventory:
     pair: str
     base_asset: str          # e.g., "BTC"
     quote_asset: str         # e.g., "USDT"
-    base_total: Decimal      # Real balance (actual BTC owned)
-    quote_total: Decimal     # Real balance (actual USDT owned)
-    base_reserve: Decimal    # Never trade below this
-    quote_reserve: Decimal
+    base_real: Decimal      # Real balance (actual BTC owned)
+    quote_real: Decimal     # Real balance (actual USDT owned)
+    sell_side_base_virtual: Decimal
+    buy_side_base_virtual: Decimal
+    sell_side_quote_virtual: Decimal
+    buy_side_quote_virtual: Decimal
 
 ```
 
@@ -145,7 +147,7 @@ class Inventory:
 The strategy uses a **real + virtual inventory** model:
 
 - **Real balance**: Actual assets owned (changes only on executed trades)
-- **Virtual inventory**: Per-cycle simulated positions (what each side "holds")
+- **Virtual inventory**: virtual assets each side "holds")
 
 #### Example: Complete Cycle Walkthrough
 
@@ -153,6 +155,8 @@ The strategy uses a **real + virtual inventory** model:
 
 ```
 Real Balance: 100,000 USDT, 1.0 BTC
+BUY: (100,000 USDT, 0 BTC)
+SELL: (0 USDT, 1 BTC)
 ```
 
 **Step 1: Cycle opens at POC = $100,000**
@@ -179,8 +183,8 @@ Buy-side wins! Execute real trade: Sell 0.1 BTC at $105,000 → receive 10,500 U
 ```
 Real Balance: 110,500 USDT, 0.9 BTC  ← actual trade executed!
 
-Buy-side: PROFIT_TAKEN (closed with +500 USDT profit)
-Sell-side: now OPEN (waiting to close, still has 10k USDT reserved)
+Buy-side: (100,500 USDT, 0 BTC) PROFIT_TAKEN (closed with +500 USDT profit)
+Sell-side: (10,000 USDT, 0.9 BTC) now OPEN (waiting to close, still has 10k USDT reserved)
 
 Available for new cycles: 100,500 USDT, 0.9 BTC
 ```
@@ -192,19 +196,14 @@ Sell-side closes. Execute real trade: Buy 0.1 BTC at $100,000 → spend 10,000 U
 ```
 Real Balance: 100,500 USDT, 1.0 BTC  ← profit locked in!
 
+BUY: (100,500USDT, 0 BTC)
+SELL: (0USDT, 1 BTC) CLOSED
+
 Cycle COMPLETED. Net profit: +500 USDT
 Both sides closed, no more reservations.
 
 Available for new cycles: 100,500 USDT, 1.0 BTC
 ```
-
-#### Key Principles
-
-1. **Real balance only changes on executed trades** - not on cycle open/close
-2. **Reservations track "locked" assets** - assets committed to open cycles
-3. **Available = Real - Reserved** - computed dynamically from open cycles
-4. **Each cycle side has virtual inventory** - simulates the outcome if that side wins
-5. **Winner executes trade, loser releases reservation** - only one side ever trades to close
 
 ### Value Objects (immutable, no identity)
 
@@ -241,6 +240,10 @@ class POC:
 class PriceUpdate:
     pair: str
     price: Decimal
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    open_timestamp: datetime
     timestamp: datetime
 ```
 
@@ -409,19 +412,21 @@ class CycleManager:
 
 ### `InventoryManager`
 
-Tracks real balance and computes available amounts from open cycle reservations.
+Tracks real and virtual balance
 
 ```python
 class InventoryManager:
     def get_real_balance(pair) -> tuple[Decimal, Decimal]  # (base, quote)
-    def get_available(pair) -> tuple[Decimal, Decimal]     # real - reserved
-    def add_base(pair, amount) -> None      # From trade (bought BTC)
-    def add_quote(pair, amount) -> None     # From trade (sold BTC for USDT)
-    def deduct_base(pair, amount) -> None   # From trade (sold BTC)
-    def deduct_quote(pair, amount) -> None  # From trade (spent USDT)
+    def get_virtual_balance(pair) # (base, quote) of buy side and sell side
+    def add_base_virtual(pair, side, amount) -> None
+    def add_base_real(pair, amount) -> None
+    def add_quote_virtual(pair, side, amount) -> None
+    def add_quote_real(pair, amount) -> None
+    def deduct_base_virtual(pair, side, amount) -> None
+    def deduct_base_real(pair, amount) -> None
+    def deduct_quote_virtual(pair, side, amount) -> None
+    def deduct_quote_real(pair, amount) -> None
 ```
-
-**Note:** Reservations are computed by summing `reserved_base` and `reserved_quote` from all open cycles via `CycleManager.get_total_reserved(pair)`.
 
 ### `POCCalculator`
 
