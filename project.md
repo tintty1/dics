@@ -259,7 +259,8 @@ Trade execution abstraction.
 
 ```python
 class Exchange(ABC):
-    def place_market_order(pair, side, quantity) -> Trade
+    def place_market_order(pair, side, quantity)
+    def place_limit_order(pair, side, quantity, price)
     def get_balance(asset) -> Decimal
     def get_min_quantity(pair) -> Decimal
     def get_quantity_precision(pair) -> int
@@ -445,38 +446,6 @@ Determines position sizes based on available inventory.
 class PositionSizer:
     def can_open_cycle(pair) -> bool
     def calculate_size(pair) -> tuple[Decimal, Decimal]  # (base_qty, quote_qty)
-```
-
----
-
-## Configuration
-
-```yaml
-# config/settings.yaml
-strategy:
-  pairs: ["BTCUSDT"]
-  volume_profile_lookback_days: 3
-  cycle_spacing_pct: "5.0" # New cycle when price moves 5% from last
-  profit_target_pct: "5.0" # Take profit at 5% move
-  lose_side_target_pct: "0.0" # 0=breakeven, 1=1% profit, -1=accept loss
-  lose_side_tolerance_pct: "0.1"
-  max_cycles: 10
-
-inventory:
-  BTCUSDT:
-    initial_base: "1.0" # 1 BTC
-    initial_quote: "100000" # 100k USDT
-    min_base_reserve: "0.1" # Keep 0.1 BTC minimum
-    min_quote_reserve: "10000" # Keep 10k USDT minimum
-
-exchange:
-  name: "binance"
-  api_key: ""
-  api_secret: ""
-  testnet: true
-
-database:
-  url: "postgresql://localhost:5432/dics"
 ```
 
 ---
