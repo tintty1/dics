@@ -6,13 +6,13 @@ A cryptocurrency trading bot that harvests volatility by maintaining two invento
 
 DICS exploits the mean-reverting nature of price oscillations:
 
-1. **Calculate POC** - Find the price level with highest trading volume (3-day lookback)
+1. **Calculate POC** - Find the price level with highest trading volume (configurable lookback, default 3 days)
 2. **Open Cycle** - Create two virtual positions at POC (no real trade yet):
    - BUY side: profits when price rises (gains USDT)
    - SELL side: profits when price falls (gains BTC)
-3. **Take Profit** - When price moves ±5% from POC, the winning side executes a real trade
+3. **Take Profit** - When price moves ±X% from POC (configurable, default 5%), the winning side executes a real trade
 4. **Average In** (optional) - Losing side can add trades at better prices to improve avg entry
-5. **Close Losing Side** - When price returns to target (breakeven, profit, or accept loss) or auto close after n days
+5. **Close Losing Side** - When price returns to target (breakeven, profit, or accept loss) or auto close after N days (configurable)
 
 **Key Insight**: One side always wins. The strategy profits from volatility regardless of direction.
 
@@ -31,6 +31,7 @@ src/dics/
 │   ├── postgres/     # Database adapter
 │   ├── notifier/     # Console/Telegram notifications
 │   └── policies/     # Strategy policies
+├── config/           # Configuration loading and dataclasses
 └── runners/          # Application entry points
 ```
 
@@ -147,7 +148,7 @@ class Inventory:
 The strategy uses a **real + virtual inventory** model:
 
 - **Real balance**: Actual assets owned (changes only on executed trades)
-- **Virtual inventory**: virtual assets each side "holds")
+- **Virtual inventory**: Virtual assets each side "holds"
 
 #### Example: Complete Cycle Walkthrough
 
@@ -273,10 +274,10 @@ Price and trade data abstraction.
 
 ```python
 class DataFeed(ABC):
-    def subscribe_price(pair, callback) -> None
-    def unsubscribe_price(pair) -> None
-    def get_current_price(pair) -> Decimal
-    def get_trades(pair, start, end) -> list[TradeData]
+    async def subscribe_price(pair, callback) -> None
+    async def unsubscribe_price(pair) -> None
+    async def get_current_price(pair) -> Decimal
+    async def get_trades(pair, start, end) -> list[TradeData]
 ```
 
 ### `Clock`
@@ -335,7 +336,7 @@ class InventoryRepository(ABC):
 
 ## Pluggable Policies
 
-Policies encapsulate strategy decisions that can vary between backtest configurations.
+Policies encapsulate strategy decisions that can vary between backtest configurations. All policies receive `Config` to access pair-specific settings.
 
 ### `CycleOpenPolicy`
 
@@ -343,7 +344,12 @@ Decides when to open a new cycle.
 
 ```python
 class CycleOpenPolicy(ABC):
-    def should_open(pair, current_price, last_cycle) -> bool
+    def __init__(self, config: Config):
+        self.config = config
+
+    def should_open(self, pair: str, current_price: Decimal, last_cycle: Cycle | None) -> bool:
+        pair_config = self.config.get_pair(pair)
+        # Use pair_config.min_cycle_spacing_pct
 ```
 
 **Default: `SpacingCycleOpenPolicy`** - Opens when price moves X% from last cycle POC.
@@ -354,8 +360,15 @@ Decides when to average into a losing position.
 
 ```python
 class AveragingPolicy(ABC):
-    def should_average_in(position, current_price, update) -> bool
-    def get_quantity(position, current_price) -> Decimal
+    def __init__(self, config: Config):
+        self.config = config
+
+    def should_average_in(self, position: Position, current_price: Decimal, update: PriceUpdate) -> bool:
+        pair_config = self.config.get_pair(position.pair)
+        # Use pair_config.averaging_enabled, pair_config.averaging_threshold_pct
+
+    def get_quantity(self, position: Position, current_price: Decimal) -> Decimal:
+        ...
 ```
 
 **Implementations:**
@@ -371,15 +384,22 @@ Decides when to close the losing side.
 
 ```python
 class CloseLosingSidePolicy(ABC):
-    def should_close(position, current_price) -> bool
-    def get_target_price(position) -> Decimal
+    def __init__(self, config: Config):
+        self.config = config
+
+    def should_close(self, position: Position, current_price: Decimal) -> bool:
+        pair_config = self.config.get_pair(position.pair)
+        # Use pair_config.close_target_pct, pair_config.max_cycle_age_days
+
+    def get_target_price(self, position: Position) -> Decimal:
+        ...
 ```
 
 **Default: `TargetCloseLosingSidePolicy`** - Configurable target:
 
-- `target_pct=0` → Breakeven (return to avg_price)
-- `target_pct=1` → 1% profit
-- `target_pct=-1` → Accept 1% loss to free capital
+- `close_target_pct=0` → Breakeven (return to avg_price)
+- `close_target_pct=1` → 1% profit
+- `close_target_pct=-1` → Accept 1% loss to free capital
 
 ---
 
@@ -387,14 +407,44 @@ class CloseLosingSidePolicy(ABC):
 
 ### `StrategyEngine`
 
-Main orchestrator. Subscribes to price updates and coordinates all managers.
+Main orchestrator. Receives `Config` and coordinates all managers across multiple pairs.
 
-**Flow on each price update:**
+```python
+class StrategyEngine:
+    def __init__(
+        self,
+        config: Config,
+        exchange: Exchange,
+        data_feed: DataFeed,
+        cycle_manager: CycleManager,
+        inventory_manager: InventoryManager,
+        poc_calculator: POCCalculator,
+        position_sizer: PositionSizer,
+        cycle_open_policy: CycleOpenPolicy,
+        averaging_policy: AveragingPolicy,
+        close_losing_side_policy: CloseLosingSidePolicy,
+        notifier: Notifier,
+        clock: Clock,
+    ):
+        self.config = config
+        # ... store dependencies
 
-1. Check if should open new cycle → `CycleOpenPolicy`
-2. Check profit targets for virtual positions
-3. Check averaging for open (losing) positions → `AveragingPolicy`
-4. Check if losing side should close → `CloseLosingSidePolicy`
+    async def run(self):
+        """Subscribe to all configured pairs and process updates."""
+        for pair in self.config.pair_symbols:
+            await self.data_feed.subscribe_price(
+                pair,
+                lambda update: self._on_price_update(pair, update)
+            )
+
+    def _on_price_update(self, pair: str, update: PriceUpdate):
+        """Handle price update for a specific pair."""
+        pair_config = self.config.get_pair(pair)
+        # 1. Check if should open new cycle → CycleOpenPolicy
+        # 2. Check profit targets for virtual positions
+        # 3. Check averaging for open (losing) positions → AveragingPolicy
+        # 4. Check if losing side should close → CloseLosingSidePolicy
+```
 
 ### `CycleManager`
 
@@ -440,12 +490,151 @@ class POCCalculator:
 
 ### `PositionSizer`
 
-Determines position sizes based on available inventory.
+Determines position sizes based on available inventory and pair configuration.
 
 ```python
 class PositionSizer:
-    def can_open_cycle(pair) -> bool
-    def calculate_size(pair) -> tuple[Decimal, Decimal]  # (base_qty, quote_qty)
+    def __init__(self, config: Config, inventory_manager: InventoryManager):
+        self.config = config
+        self.inventory_manager = inventory_manager
+
+    def can_open_cycle(self, pair: str) -> bool:
+        pair_config = self.config.get_pair(pair)
+        # Check if inventory has enough for pair_config.base_position_size / quote_position_size
+
+    def calculate_size(self, pair: str) -> tuple[Decimal, Decimal]:
+        pair_config = self.config.get_pair(pair)
+        return (pair_config.base_position_size, pair_config.quote_position_size)
+```
+
+---
+
+## Configuration
+
+The strategy uses a unified configuration system where all settings - including per-pair parameters - are accessible through a single `Config` object. Any component can access pair-specific settings using the pair key.
+
+### Configuration Structure
+
+```python
+@dataclass
+class PairConfig:
+    """Per-pair strategy parameters."""
+    pair: str
+
+    # Position sizing
+    base_position_size: Decimal  # Size in base asset per cycle
+    quote_position_size: Decimal  # Size in quote asset per cycle
+
+    # Profit taking
+    profit_target_pct: Decimal = Decimal("5.0")  # Take profit at ±5%
+
+    # Cycle spacing
+    min_cycle_spacing_pct: Decimal = Decimal("2.0")  # Min distance between cycles
+
+    # Losing side
+    close_target_pct: Decimal = Decimal("0.0")  # 0 = breakeven, -1 = accept 1% loss
+    max_cycle_age_days: int = 30  # Auto-close after N days
+
+    # Averaging
+    averaging_enabled: bool = True
+    averaging_threshold_pct: Decimal = Decimal("3.0")  # Average when X% underwater
+    max_averages: int = 2
+
+
+@dataclass
+class Config:
+    """Global configuration with embedded pair configs."""
+
+    # Per-pair settings (keyed by pair symbol)
+    pairs: dict[str, PairConfig]  # e.g., {"BTCUSDT": PairConfig(...), "ETHUSDT": PairConfig(...)}
+
+    # Risk settings
+    max_open_cycles_per_pair: int = 5
+    max_total_open_cycles: int = 20
+
+    # Timing
+    poc_lookback_days: int = 3
+    price_update_interval_ms: int = 1000
+
+    # Logging
+    log_level: str = "INFO"
+
+    # Environment
+    dry_run: bool = False  # If True, no real trades executed
+
+    def get_pair(self, pair: str) -> PairConfig:
+        """Get configuration for a specific pair."""
+        return self.pairs[pair]
+
+    @property
+    def pair_symbols(self) -> list[str]:
+        """List of all configured pair symbols."""
+        return list(self.pairs.keys())
+```
+
+### Adapter Configuration Injection
+
+All adapters receive the global `Config` at instantiation. Any adapter can access pair-specific settings:
+
+```python
+# Example: Adapters receive config via constructor
+class BinanceExchange(Exchange):
+    def __init__(self, config: Config, credentials: BinanceCredentials):
+        self.config = config
+        self.credentials = credentials
+        # Access pair config: self.config.get_pair("BTCUSDT").profit_target_pct
+
+class PostgresRepository(CycleRepository):
+    def __init__(self, config: Config, connection_string: str):
+        self.config = config
+        self.connection_string = connection_string
+
+class TelegramNotifier(Notifier):
+    def __init__(self, config: Config, bot_token: str, chat_id: str):
+        self.config = config
+        # Can use config.log_level to filter notifications
+```
+
+### Configuration Loading
+
+```yaml
+# config.yaml
+max_open_cycles_per_pair: 5
+max_total_open_cycles: 20
+poc_lookback_days: 3
+price_update_interval_ms: 1000
+log_level: "INFO"
+dry_run: false
+
+pairs:
+  BTCUSDT:
+    base_position_size: "0.01"
+    quote_position_size: "1000"
+    profit_target_pct: "5.0"
+    min_cycle_spacing_pct: "2.0"
+    averaging_enabled: true
+    averaging_threshold_pct: "3.0"
+    max_averages: 2
+
+  ETHUSDT:
+    base_position_size: "0.1"
+    quote_position_size: "500"
+    profit_target_pct: "4.0"
+    min_cycle_spacing_pct: "1.5"
+    averaging_enabled: false
+```
+
+```python
+def load_config(path: str) -> Config:
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+
+    pairs = {
+        pair: PairConfig(pair=pair, **settings)
+        for pair, settings in raw.pop("pairs").items()
+    }
+
+    return Config(pairs=pairs, **raw)
 ```
 
 ---
@@ -500,15 +689,12 @@ uv run pytest tests/unit --cov=dics --cov-report=term-missing
    - `SupertrendAveragingPolicy` - Only average when Supertrend confirms
    - `RSIAveragingPolicy` - Average on oversold/overbought
 
-2. **Multi-pair Support**
-   - Already designed for it, just needs testing
-
-3. **Telegram Notifications**
+2. **Telegram Notifications**
    - `TelegramNotifier` adapter
 
-4. **Web Dashboard**
+3. **Web Dashboard**
    - View cycles, positions, P&L
 
-5. **Risk Management**
+4. **Risk Management**
    - Max drawdown limits
    - Daily loss limits
