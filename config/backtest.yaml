@@ -1,0 +1,37 @@
+# DICS Backtest Configuration
+
+# Risk settings
+max_open_cycles_per_pair: 10    # Position size = available_assets / 10
+max_total_open_cycles: 20
+
+# Timing
+poc_lookback_days: 3
+price_update_interval_ms: 1000
+
+# Logging
+log_level: "INFO"
+
+# Environment
+dry_run: false
+
+# Backtest settings
+backtest:
+  data_dir: "data/historical"
+  fee_rate: "0.001"  # 0.1%
+
+# Per-pair configuration
+pairs:
+  BTCUSDT:
+    # Initial inventory (equal value recommended)
+    # At initial price ~4300, 11.75 BTC ≈ 50k USDT (50% each)
+    initial_base: "11.75"
+    initial_quote: "50000"
+    
+    # Strategy parameters
+    profit_target_pct: "5.0"        # Take profit at ±5%
+    min_cycle_spacing_pct: "3.0"    # Min 3% between cycle POCs
+    close_target_pct: "0.0"         # Close losing side at breakeven
+    max_cycle_age_days: 30          # Auto-close stuck cycles
+    
+    # Averaging (disabled)
+    averaging_enabled: false

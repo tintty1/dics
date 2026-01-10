@@ -145,65 +145,137 @@ class Inventory:
 
 ### Inventory Accounting Model
 
-The strategy uses a **real + virtual inventory** model:
+The strategy uses a **real + virtual inventory** model with **dynamic position sizing**:
 
 - **Real balance**: Actual assets owned (changes only on executed trades)
 - **Virtual inventory**: Virtual assets each side "holds"
+- **Pending assets**: Assets reserved for open cycles (can't be used for new cycles)
+- **Available assets**: Assets that can be used for new cycles
 
-#### Example: Complete Cycle Walkthrough
+#### Dynamic Position Sizing
+
+Position sizes are calculated dynamically based on available assets and remaining cycle slots:
+
+```
+base_per_cycle = available_base / remaining_slots
+quote_per_cycle = available_quote / remaining_slots
+
+where:
+  remaining_slots = max_open_cycles - open_cycles
+  available_base = sell_side_base - pending_base (from open cycles)
+  available_quote = buy_side_quote - pending_quote (from open cycles)
+```
+
+**Key principles:**
+1. **Equal initial split**: Start with 50% in base, 50% in quote (equal value)
+2. **Slot-based allocation**: Divide available assets by remaining cycle slots
+3. **Pending assets locked**: Assets from open cycles can't be used until cycle completes
+4. **Each side tracks separately**: Sell-side manages base, buy-side manages quote
+
+#### Example: Multi-Cycle Walkthrough
 
 **Initial state:**
 
 ```
-Real Balance: 100,000 USDT, 1.0 BTC
-BUY: (100,000 USDT, 0 BTC)
-SELL: (0 USDT, 1 BTC)
+Price: 100,000 USDT/BTC
+Max cycles: 10
+Real Balance: 100,000 USDT, 1.0 BTC (equal value: 50% each)
+
+Virtual Inventories:
+  Sell-side: (1.0 BTC, 0 USDT)     ← holds all base
+  Buy-side:  (0 BTC, 100,000 USDT) ← holds all quote
 ```
 
-**Step 1: Cycle opens at POC = $100,000**
+**Cycle 0 opens at POC = 100,000:**
 
-No trades execute yet. Both sides are VIRTUAL. We reserve assets for both outcomes:
-
-- Buy-side reserves: 0.1 BTC (will sell if price rises)
-- Sell-side reserves: 10,000 USDT (will spend if price drops)
+Position sizes: `1.0 BTC / 10 = 0.1 BTC`, `100k / 10 = 10k USDT`
 
 ```
 Real Balance: 100,000 USDT, 1.0 BTC (unchanged - no trades yet)
 
-Virtual Inventories (what each side "holds"):
-  Buy-side:  90,000 USDT, 0.1 BTC  (reserved 10k USDT worth of BTC to sell)
-  Sell-side: 10,000 USDT, 0.9 BTC  (reserved 10k USDT to buy BTC)
+Virtual Inventories (after transfer):
+  Sell-side: (0.9 BTC, 10,000 USDT)  ← gave 0.1 BTC, received 10k USDT
+  Buy-side:  (0.1 BTC, 90,000 USDT)  ← received 0.1 BTC, gave 10k USDT
 
-Available for new cycles: 90,000 USDT, 0.9 BTC
+Pending (cycle 0): 0.1 BTC (buy-side), 10k USDT (sell-side)
+Available for new cycles: 0.9 BTC, 90,000 USDT
 ```
 
-**Step 2: Price rises to $105,000 → Buy-side takes profit**
+**Price rises to 103,000 → Cycle 1 opens:**
 
-Buy-side wins! Execute real trade: Sell 0.1 BTC at $105,000 → receive 10,500 USDT (minus fees)
-
-```
-Real Balance: 110,500 USDT, 0.9 BTC  ← actual trade executed!
-
-Buy-side: (100,500 USDT, 0 BTC) PROFIT_TAKEN (closed with +500 USDT profit)
-Sell-side: (10,000 USDT, 0.9 BTC) now OPEN (waiting to close, still has 10k USDT reserved)
-
-Available for new cycles: 100,500 USDT, 0.9 BTC
-```
-
-**Step 3: Price returns to $100,000 → Sell-side closes at breakeven**
-
-Sell-side closes. Execute real trade: Buy 0.1 BTC at $100,000 → spend 10,000 USDT
+Remaining slots: `10 - 1 = 9`
+Position sizes: `0.9 BTC / 9 = 0.1 BTC`, `90k / 9 = 10k USDT`
 
 ```
-Real Balance: 100,500 USDT, 1.0 BTC  ← profit locked in!
+Real Balance: 100,000 USDT, 1.0 BTC (unchanged)
 
-BUY: (100,500USDT, 0 BTC)
-SELL: (0USDT, 1 BTC) CLOSED
+Virtual Inventories:
+  Sell-side: (0.8 BTC, 20,000 USDT)
+  Buy-side:  (0.2 BTC, 80,000 USDT)
 
-Cycle COMPLETED. Net profit: +500 USDT
-Both sides closed, no more reservations.
+Pending: 0.2 BTC (buy-side), 20k USDT (sell-side)
+Available: 0.8 BTC, 80,000 USDT
+```
 
-Available for new cycles: 100,500 USDT, 1.0 BTC
+**Price rises to 105,000 → Cycle 0 buy-side takes profit:**
+
+Buy-side sells 0.1 BTC at 105k → receives 10,500 USDT (profit: +500 USDT)
+
+```
+Real Balance: 110,500 USDT, 0.9 BTC  ← trade executed!
+
+Virtual Inventories:
+  Sell-side: (0.8 BTC, 20,000 USDT)  ← unchanged, still waiting
+  Buy-side:  (0.1 BTC, 90,500 USDT)  ← sold 0.1 BTC, +10.5k USDT
+
+Cycle 0: Buy-side PROFIT_TAKEN, Sell-side OPEN (still has 10k pending)
+Cycle 1: Both sides VIRTUAL
+
+Pending: 0.1 BTC (cycle 1), 20k USDT (10k cycle 0 + 10k cycle 1)
+Available: 0.8 BTC, 80,000 USDT (can't use cycle 0's 10.5k until complete)
+```
+
+**Price rises to 106,000 → Cycle 2 opens:**
+
+Open cycles: 2 (cycle 0 incomplete, cycle 1 open)
+Remaining slots: `10 - 2 = 8`
+Position sizes: `0.8 BTC / 8 = 0.1 BTC`, `80k / 8 = 10k USDT`
+
+```
+Real Balance: 110,500 USDT, 0.9 BTC
+
+Virtual Inventories:
+  Sell-side: (0.7 BTC, 30,000 USDT)
+  Buy-side:  (0.2 BTC, 80,500 USDT)
+
+Pending: 0.2 BTC, 30k USDT
+Available: 0.7 BTC, 70,000 USDT
+```
+
+**Price drops to 101,000 → Cycle 2 sell-side takes profit:**
+
+Sell-side buys 0.1 BTC at 101k → spends ~10,100 USDT
+
+```
+Real Balance: 100,400 USDT, 1.0 BTC
+
+Cycle 2: Sell-side PROFIT_TAKEN, Buy-side OPEN
+```
+
+**Price returns to 100,000 → Cycle 0 completes:**
+
+Sell-side closes at breakeven: buys 0.1 BTC with 10k USDT (the pending amount)
+
+```
+Real Balance: 100,400 USDT, 1.0 BTC  ← back to 1 BTC, profit locked!
+
+Cycle 0 COMPLETED. The 10.5k USDT from profit is now AVAILABLE.
+Cycle 1: still OPEN
+Cycle 2: Buy-side still OPEN
+
+Next cycle will use: 
+  Sell-side: (available_base) / (10 - 2) slots
+  Buy-side: (available_quote including released 10.5k) / 8 slots
 ```
 
 ### Value Objects (immutable, no identity)
@@ -490,21 +562,42 @@ class POCCalculator:
 
 ### `PositionSizer`
 
-Determines position sizes based on available inventory and pair configuration.
+Calculates dynamic position sizes based on available inventory and remaining cycle slots.
 
 ```python
 class PositionSizer:
-    def __init__(self, config: Config, inventory_manager: InventoryManager):
+    def __init__(self, config: Config, inventory_manager: InventoryManager, cycle_manager: CycleManager):
         self.config = config
         self.inventory_manager = inventory_manager
+        self.cycle_manager = cycle_manager
 
     def can_open_cycle(self, pair: str) -> bool:
-        pair_config = self.config.get_pair(pair)
-        # Check if inventory has enough for pair_config.base_position_size / quote_position_size
+        """Check if we have capacity and inventory for a new cycle."""
+        open_cycles = len(self.cycle_manager.get_open_cycles(pair))
+        if open_cycles >= self.config.max_open_cycles_per_pair:
+            return False
+        base_size, quote_size = self.calculate_size(pair)
+        return base_size > 0 and quote_size > 0
 
     def calculate_size(self, pair: str) -> tuple[Decimal, Decimal]:
-        pair_config = self.config.get_pair(pair)
-        return (pair_config.base_position_size, pair_config.quote_position_size)
+        """Calculate position sizes for a new cycle.
+        
+        Returns (base_per_cycle, quote_per_cycle) where:
+          base_per_cycle = available_base / remaining_slots
+          quote_per_cycle = available_quote / remaining_slots
+        """
+        open_cycles = len(self.cycle_manager.get_open_cycles(pair))
+        remaining_slots = self.config.max_open_cycles_per_pair - open_cycles
+        
+        if remaining_slots <= 0:
+            return (Decimal("0"), Decimal("0"))
+        
+        available_base, available_quote = self.inventory_manager.get_available_balance(pair)
+        
+        base_per_cycle = available_base / remaining_slots
+        quote_per_cycle = available_quote / remaining_slots
+        
+        return (base_per_cycle, quote_per_cycle)
 ```
 
 ---
@@ -521,15 +614,15 @@ class PairConfig:
     """Per-pair strategy parameters."""
     pair: str
 
-    # Position sizing
-    base_position_size: Decimal  # Size in base asset per cycle
-    quote_position_size: Decimal  # Size in quote asset per cycle
+    # Initial inventory (equal value split recommended)
+    initial_base: Decimal    # Initial base asset (e.g., 1.0 BTC)
+    initial_quote: Decimal   # Initial quote asset (e.g., 100000 USDT)
 
     # Profit taking
     profit_target_pct: Decimal = Decimal("5.0")  # Take profit at ±5%
 
     # Cycle spacing
-    min_cycle_spacing_pct: Decimal = Decimal("2.0")  # Min distance between cycles
+    min_cycle_spacing_pct: Decimal = Decimal("2.0")  # Min distance between cycle POCs
 
     # Losing side
     close_target_pct: Decimal = Decimal("0.0")  # 0 = breakeven, -1 = accept 1% loss
@@ -549,7 +642,7 @@ class Config:
     pairs: dict[str, PairConfig]  # e.g., {"BTCUSDT": PairConfig(...), "ETHUSDT": PairConfig(...)}
 
     # Risk settings
-    max_open_cycles_per_pair: int = 5
+    max_open_cycles_per_pair: int = 10  # Position size = available / max_open_cycles
     max_total_open_cycles: int = 20
 
     # Timing
@@ -599,7 +692,7 @@ class TelegramNotifier(Notifier):
 
 ```yaml
 # config.yaml
-max_open_cycles_per_pair: 5
+max_open_cycles_per_pair: 10   # Position size = available_assets / 10
 max_total_open_cycles: 20
 poc_lookback_days: 3
 price_update_interval_ms: 1000
@@ -608,19 +701,24 @@ dry_run: false
 
 pairs:
   BTCUSDT:
-    base_position_size: "0.01"
-    quote_position_size: "1000"
+    # Initial inventory (equal value recommended: 1 BTC @ 100k = 100k USDT)
+    initial_base: "1.0"
+    initial_quote: "100000"
+    
+    # Strategy parameters
     profit_target_pct: "5.0"
-    min_cycle_spacing_pct: "2.0"
-    averaging_enabled: true
-    averaging_threshold_pct: "3.0"
-    max_averages: 2
+    min_cycle_spacing_pct: "3.0"
+    close_target_pct: "0.0"      # Breakeven for losing side
+    max_cycle_age_days: 30
+    
+    # Averaging (optional)
+    averaging_enabled: false
 
   ETHUSDT:
-    base_position_size: "0.1"
-    quote_position_size: "500"
+    initial_base: "10.0"
+    initial_quote: "35000"       # 10 ETH @ 3500 = 35k USDT
     profit_target_pct: "4.0"
-    min_cycle_spacing_pct: "1.5"
+    min_cycle_spacing_pct: "2.0"
     averaging_enabled: false
 ```
 
