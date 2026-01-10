@@ -232,6 +232,7 @@ class StrategyEngine:
             pair=pair,
             side=TradeSide.SELL,
             quantity=position.quantity,
+            expected_price=current_price,
         )
 
         # Calculate profit
@@ -294,6 +295,7 @@ class StrategyEngine:
             pair=pair,
             side=TradeSide.BUY,
             quantity=position.quantity,
+            expected_price=current_price,
         )
 
         # Calculate profit (in base terms, or quote equivalent)
@@ -379,6 +381,7 @@ class StrategyEngine:
                 pair=pair,
                 side=TradeSide.SELL,
                 quantity=position.quantity,
+                expected_price=current_price,
             )
 
             quote_received = trade.price * trade.quantity - trade.fee
@@ -395,6 +398,7 @@ class StrategyEngine:
                 pair=pair,
                 side=TradeSide.BUY,
                 quantity=position.quantity,
+                expected_price=current_price,
             )
 
             quote_spent = trade.price * trade.quantity + trade.fee

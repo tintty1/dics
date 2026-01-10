@@ -73,9 +73,19 @@ class BacktestExchange(Exchange):
         pair: str,
         side: TradeSide,
         quantity: Decimal,
+        expected_price: Decimal | None = None,
     ) -> Trade:
-        """Execute a market order at current price."""
-        price = self.get_current_price(pair)
+        """Execute a market order at expected price (or current price if not provided).
+
+        For backtesting accuracy, the caller should pass the expected_price which
+        represents the simulated price at which the order should fill. This is
+        important because intra-candle price movement is simulated, and the
+        "current price" set by the data feed may not reflect the actual execution price.
+        """
+        if expected_price is not None:
+            price = expected_price
+        else:
+            price = self.get_current_price(pair)
         return self._execute_trade(pair, side, quantity, price)
 
     def place_limit_order(

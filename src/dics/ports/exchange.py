@@ -15,8 +15,18 @@ class Exchange(ABC):
         pair: str,
         side: TradeSide,
         quantity: Decimal,
+        expected_price: Decimal | None = None,
     ) -> Trade:
-        """Execute a market order and return the filled trade."""
+        """Execute a market order and return the filled trade.
+
+        Args:
+            pair: Trading pair (e.g., "BTCUSDT")
+            side: BUY or SELL
+            quantity: Amount of base asset to trade
+            expected_price: Expected execution price. For backtesting, this is
+                the simulated price at which the order should fill. For live
+                trading, this is ignored (market orders fill at market price).
+        """
         ...
 
     @abstractmethod
