@@ -106,27 +106,38 @@ class BacktestExchange(Exchange):
         quantity: Decimal,
         price: Decimal,
     ) -> Trade:
-        """Execute a trade and update balances."""
+        """Execute a trade and update balances.
+
+        Fee is charged in the asset received:
+        - BUY: receive base, fee in base
+        - SELL: receive quote, fee in quote
+        """
         pair_info = self._pair_info.get(pair, {})
         base_asset = pair_info.get("base_asset", pair[:3])
         quote_asset = pair_info.get("quote_asset", pair[3:])
 
-        # Calculate fee
         value = price * quantity
-        fee = value * self.fee_rate
-        fee_asset = quote_asset  # Fee always in quote for simplicity
 
-        # Update balances
+        # Update balances based on side
         if side == TradeSide.BUY:
-            # Buying: spend quote, receive base
-            quote_spent = value + fee
+            # Buying: spend quote, receive base (fee in base)
+            fee = quantity * self.fee_rate
+            fee_asset = base_asset
+            base_received = quantity - fee
+            quote_spent = value
+
             self._balances[quote_asset] = (
                 self._balances.get(quote_asset, Decimal("0")) - quote_spent
             )
-            self._balances[base_asset] = self._balances.get(base_asset, Decimal("0")) + quantity
+            self._balances[base_asset] = (
+                self._balances.get(base_asset, Decimal("0")) + base_received
+            )
         else:
-            # Selling: spend base, receive quote
+            # Selling: spend base, receive quote (fee in quote)
+            fee = value * self.fee_rate
+            fee_asset = quote_asset
             quote_received = value - fee
+
             self._balances[base_asset] = self._balances.get(base_asset, Decimal("0")) - quantity
             self._balances[quote_asset] = (
                 self._balances.get(quote_asset, Decimal("0")) + quote_received

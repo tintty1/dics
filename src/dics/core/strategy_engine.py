@@ -322,16 +322,19 @@ class StrategyEngine:
             expected_price=current_price,
         )
 
-        # Calculate profit (in base terms, or quote equivalent)
-        actual_quote_spent = trade.price * trade.quantity + trade.fee
+        # Calculate profit (in quote terms)
+        # For BUY: fee is in BASE, so quote_spent is just price * quantity
+        # base_received is quantity MINUS fee (fee taken from what we received)
+        quote_spent = trade.price * trade.quantity
+        base_received = trade.quantity - trade.fee  # fee is in base
         quote_at_poc = position.entry_price * position.quantity
-        profit = quote_at_poc - actual_quote_spent  # Saved quote by buying cheaper
+        profit = quote_at_poc - quote_spent  # Saved quote by buying cheaper
 
         # Update inventory
         self.inventory_manager.execute_sell_side_profit(
             pair=pair,
-            quote_spent=actual_quote_spent,
-            base_received=trade.quantity,
+            quote_spent=quote_spent,
+            base_received=base_received,
         )
 
         # Update position
@@ -435,11 +438,14 @@ class StrategyEngine:
                 expected_price=current_price,
             )
 
-            quote_spent = trade.price * trade.quantity + trade.fee
+            # For BUY: fee is in BASE, so quote_spent is just price * quantity
+            # base_received is quantity MINUS fee
+            quote_spent = trade.price * trade.quantity
+            base_received = trade.quantity - trade.fee
             self.inventory_manager.execute_sell_side_close(
                 pair=pair,
                 quote_spent=quote_spent,
-                base_received=trade.quantity,
+                base_received=base_received,
             )
 
         # Update position
@@ -546,11 +552,12 @@ class StrategyEngine:
             )
         else:
             # Sell-side won: release the base received from buying
+            # For BUY trades, fee is in base, so base_received = quantity - fee
             pending_base = Decimal("0")
             if cycle.sell_side:
                 for trade in cycle.sell_side.trades:
                     if trade.side == TradeSide.BUY:
-                        pending_base += trade.quantity
+                        pending_base += trade.quantity - trade.fee
 
             self.inventory_manager.release_pending_on_cycle_complete(
                 pair=pair,
