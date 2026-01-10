@@ -153,22 +153,45 @@ class Inventory:
         """Base asset available for new cycles.
 
         Available = sell_side base minus any pending from incomplete cycles.
+        Returns 0 if would be negative.
         """
-        return self.sell_side_base_virtual - self.sell_side_pending_base
+        available = self.sell_side_base_virtual - self.sell_side_pending_base
+        return max(Decimal("0"), available)
 
     @property
     def available_quote(self) -> Decimal:
         """Quote asset available for new cycles.
 
         Available = buy_side quote minus any pending from incomplete cycles.
+        Returns 0 if would be negative.
         """
-        return self.buy_side_quote_virtual - self.buy_side_pending_quote
+        available = self.buy_side_quote_virtual - self.buy_side_pending_quote
+        return max(Decimal("0"), available)
+
+    def has_sufficient_balance(
+        self,
+        base_needed: Decimal,
+        quote_needed: Decimal,
+    ) -> bool:
+        """Check if there's sufficient balance to open a new cycle."""
+        return (
+            self.available_base >= base_needed
+            and self.available_quote >= quote_needed
+            and self.base_real > Decimal("0")
+            and self.quote_real > Decimal("0")
+        )
 
     def check_invariants(self, tolerance: Decimal = Decimal("0.00000001")) -> None:
         """Verify inventory invariants hold.
 
         Raises AssertionError if invariants are violated.
         """
+        # Note: base_real and quote_real can go negative in backtest due to
+        # price changes between cycle open and close. The actual protection
+        # is in can_open_cycle() which prevents opening new cycles when
+        # real balance is non-positive.
+
+        # Virtual sums must equal real balances
         base_diff = abs(self.total_base_virtual - self.base_real)
         quote_diff = abs(self.total_quote_virtual - self.quote_real)
 
@@ -176,6 +199,12 @@ class Inventory:
             raise AssertionError(
                 f"Base invariant violated: virtual sum ({self.total_base_virtual}) "
                 f"!= real ({self.base_real}), diff={base_diff}"
+            )
+
+        if quote_diff > tolerance:
+            raise AssertionError(
+                f"Quote invariant violated: virtual sum ({self.total_quote_virtual}) "
+                f"!= real ({self.quote_real}), diff={quote_diff}"
             )
 
         if quote_diff > tolerance:

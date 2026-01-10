@@ -581,6 +581,115 @@ class TestInvariantViolation:
             inventory.check_invariants()
 
 
+class TestAvailableBalance:
+    """Tests for available balance calculations."""
+
+    def test_available_base_returns_zero_when_pending_exceeds_virtual(self):
+        """available_base should return 0 if pending exceeds virtual."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("1.0"),
+            quote_real=Decimal("50000"),
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("50000"),
+            sell_side_base_virtual=Decimal("1.0"),
+            sell_side_quote_virtual=Decimal("0"),
+            sell_side_pending_base=Decimal("1.5"),  # More than available
+        )
+
+        assert inventory.available_base == Decimal("0")
+
+    def test_available_quote_returns_zero_when_pending_exceeds_virtual(self):
+        """available_quote should return 0 if pending exceeds virtual."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("1.0"),
+            quote_real=Decimal("50000"),
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("50000"),
+            sell_side_base_virtual=Decimal("1.0"),
+            sell_side_quote_virtual=Decimal("0"),
+            buy_side_pending_quote=Decimal("60000"),  # More than available
+        )
+
+        assert inventory.available_quote == Decimal("0")
+
+    def test_has_sufficient_balance_true_when_all_positive(self):
+        """has_sufficient_balance returns True when all conditions met."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("1.0"),
+            quote_real=Decimal("50000"),
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("50000"),
+            sell_side_base_virtual=Decimal("1.0"),
+            sell_side_quote_virtual=Decimal("0"),
+        )
+
+        assert inventory.has_sufficient_balance(Decimal("0.1"), Decimal("5000"))
+
+    def test_has_sufficient_balance_false_when_base_real_zero(self):
+        """has_sufficient_balance returns False when base_real is zero."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("0"),  # Zero!
+            quote_real=Decimal("50000"),
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("50000"),
+            sell_side_base_virtual=Decimal("0"),
+            sell_side_quote_virtual=Decimal("0"),
+        )
+
+        assert not inventory.has_sufficient_balance(Decimal("0.1"), Decimal("5000"))
+
+    def test_has_sufficient_balance_false_when_quote_real_zero(self):
+        """has_sufficient_balance returns False when quote_real is zero."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("1.0"),
+            quote_real=Decimal("0"),  # Zero!
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("0"),
+            sell_side_base_virtual=Decimal("1.0"),
+            sell_side_quote_virtual=Decimal("0"),
+        )
+
+        assert not inventory.has_sufficient_balance(Decimal("0.1"), Decimal("5000"))
+
+    def test_has_sufficient_balance_false_when_insufficient_available(self):
+        """has_sufficient_balance returns False when available is insufficient."""
+        inventory = Inventory(
+            id="test",
+            pair="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            base_real=Decimal("1.0"),
+            quote_real=Decimal("50000"),
+            buy_side_base_virtual=Decimal("0"),
+            buy_side_quote_virtual=Decimal("50000"),
+            sell_side_base_virtual=Decimal("1.0"),
+            sell_side_quote_virtual=Decimal("0"),
+        )
+
+        # Request more than available
+        assert not inventory.has_sufficient_balance(Decimal("2.0"), Decimal("5000"))
+
+
 class TestPendingTracking:
     """Tests for pending asset tracking during incomplete cycles."""
 

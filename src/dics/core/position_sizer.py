@@ -38,6 +38,14 @@ class PositionSizer:
         if open_cycles >= self.config.max_open_cycles_per_pair:
             return False
 
+        # Check if real balances are positive
+        inventory = self.inventory_manager.get_inventory(pair)
+        if inventory is None:
+            return False
+
+        if inventory.base_real <= Decimal("0") or inventory.quote_real <= Decimal("0"):
+            return False
+
         # Check if we have enough inventory
         base_size, quote_size = self.calculate_size(pair)
 

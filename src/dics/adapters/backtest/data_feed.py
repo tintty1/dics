@@ -181,3 +181,37 @@ class BacktestDataFeed(DataFeed):
     def get_candle_dataframe(self, pair: str) -> pd.DataFrame | None:
         """Get raw candle DataFrame for analysis."""
         return self._candles.get(pair)
+
+    def filter_by_date_range(
+        self,
+        pair: str,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+    ) -> int:
+        """Filter loaded candles to a date range. Returns number of candles remaining.
+
+        Args:
+            pair: Trading pair to filter
+            start_date: Include candles on or after this date (inclusive)
+            end_date: Include candles on or before this date (inclusive)
+
+        Returns:
+            Number of candles after filtering
+        """
+        if pair not in self._candles:
+            return 0
+
+        df = self._candles[pair]
+
+        if start_date is not None:
+            df = df[df["timestamp"] >= start_date]
+
+        if end_date is not None:
+            df = df[df["timestamp"] <= end_date]
+
+        # Reset index after filtering
+        df = df.reset_index(drop=True)
+        self._candles[pair] = df
+        self._current_idx[pair] = 0
+
+        return len(df)

@@ -39,6 +39,18 @@ def parse_args() -> argparse.Namespace:
         help="Path to config file (default: config/backtest.yaml)",
     )
     parser.add_argument(
+        "--start-date",
+        type=str,
+        default=None,
+        help="Start date for backtest (format: YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
+    )
+    parser.add_argument(
+        "--end-date",
+        type=str,
+        default=None,
+        help="End date for backtest (format: YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -53,7 +65,34 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-async def run_backtest(config_path: str, verbose: bool = False, quiet: bool = False) -> dict:
+def parse_date(date_str: str | None) -> datetime | None:
+    """Parse a date string into a datetime object."""
+    if date_str is None:
+        return None
+
+    # Try common date formats
+    formats = [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+    ]
+
+    for fmt in formats:
+        try:
+            return datetime.strptime(date_str, fmt)
+        except ValueError:
+            continue
+
+    raise ValueError(f"Invalid date format: {date_str}. Use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS")
+
+
+async def run_backtest(
+    config_path: str,
+    verbose: bool = False,
+    quiet: bool = False,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+) -> dict:
     """Run the backtest and return results.
 
     Returns a dict with:
@@ -123,6 +162,16 @@ async def run_backtest(config_path: str, verbose: bool = False, quiet: bool = Fa
         candle_count = data_feed.load_data(pair, data_file)
         logger.info("Loaded %d candles for %s", candle_count, pair)
 
+        # Filter by date range if specified
+        if start_date is not None or end_date is not None:
+            candle_count = data_feed.filter_by_date_range(pair, start_date, end_date)
+            date_range_str = ""
+            if start_date:
+                date_range_str += f" from {start_date.strftime('%Y-%m-%d')}"
+            if end_date:
+                date_range_str += f" to {end_date.strftime('%Y-%m-%d')}"
+            logger.info("Filtered to %d candles%s", candle_count, date_range_str)
+
         # Initialize exchange balances
         exchange.set_balance("BTC", pair_config.initial_base)
         exchange.set_balance("USDT", pair_config.initial_quote)
@@ -177,7 +226,7 @@ async def run_backtest(config_path: str, verbose: bool = False, quiet: bool = Fa
     close_losing_side_policy = TargetCloseLosingSidePolicy(config)
 
     # Initialize notifier
-    notifier = ConsoleNotifier(verbose=verbose)
+    notifier = ConsoleNotifier(verbose=False)
 
     # Pre-compute POCs for backtest efficiency
     logger.info("Pre-computing POCs (this may take a moment)...")
@@ -395,7 +444,19 @@ def main() -> int:
     args = parse_args()
 
     try:
-        results = asyncio.run(run_backtest(args.config, args.verbose, args.quiet))
+        # Parse date arguments
+        start_date = parse_date(args.start_date)
+        end_date = parse_date(args.end_date)
+
+        results = asyncio.run(
+            run_backtest(
+                args.config,
+                args.verbose,
+                args.quiet,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        )
         print_results(results)
         return 0
     except KeyboardInterrupt:

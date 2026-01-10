@@ -137,13 +137,21 @@ class StrategyEngine:
         # Log inventory state BEFORE opening cycle
         real_base, real_quote = self.inventory_manager.get_real_balance(pair)
         avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+        inventory = self.inventory_manager.get_inventory(pair)
+        assert inventory is not None
+        logger.debug("############# Opening New Cycle #############")
         logger.debug(
-            "[%s] BEFORE cycle open: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+            "[%s] BEFORE cycle open: #open_cycles=(%d), Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
             update.timestamp.strftime("%Y-%m-%d %H:%M"),
+            len(open_cycles),
             real_base,
             real_quote,
             avail_base,
             avail_quote,
+            inventory.sell_side_base_virtual,
+            inventory.sell_side_quote_virtual,
+            inventory.buy_side_base_virtual,
+            inventory.buy_side_quote_virtual,
         )
 
         # Create cycle
@@ -167,13 +175,19 @@ class StrategyEngine:
         # Log inventory state AFTER opening cycle
         real_base, real_quote = self.inventory_manager.get_real_balance(pair)
         avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+        inventory = self.inventory_manager.get_inventory(pair)
+        assert inventory is not None
         logger.debug(
-            "[%s] AFTER cycle open: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+            "[%s] AFTER cycle open: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
             update.timestamp.strftime("%Y-%m-%d %H:%M"),
             real_base,
             real_quote,
             avail_base,
             avail_quote,
+            inventory.sell_side_base_virtual,
+            inventory.sell_side_quote_virtual,
+            inventory.buy_side_base_virtual,
+            inventory.buy_side_quote_virtual,
         )
 
         logger.info(
@@ -209,13 +223,15 @@ class StrategyEngine:
                 # Buy-side profits when price rises above POC + target%
                 target_price = poc * (1 + profit_target_pct)
                 if current_price >= target_price:
-                    self._execute_buy_side_profit(position, cycle, current_price, update)
+                    # Execute at the target price, not the (possibly overshooting) current price
+                    self._execute_buy_side_profit(position, cycle, target_price, update)
 
             else:  # SELL side
                 # Sell-side profits when price falls below POC - target%
                 target_price = poc * (1 - profit_target_pct)
                 if current_price <= target_price:
-                    self._execute_sell_side_profit(position, cycle, current_price, update)
+                    # Execute at the target price, not the (possibly overshooting) current price
+                    self._execute_sell_side_profit(position, cycle, target_price, update)
 
     def _execute_buy_side_profit(
         self,
@@ -256,7 +272,8 @@ class StrategyEngine:
             self.cycle_manager.mark_position_open(cycle.sell_side)
 
         logger.info(
-            "Buy-side profit taken: sold %s %s at %.2f, profit: %.2f",
+            "(Cycle: %s) Buy-side profit taken: sold %s %s at %.2f, profit: %.2f",
+            cycle.id[:8],
             trade.quantity,
             pair,
             trade.price,
@@ -266,13 +283,20 @@ class StrategyEngine:
         # Log inventory state after buy-side profit
         real_base, real_quote = self.inventory_manager.get_real_balance(pair)
         avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+        inventory = self.inventory_manager.get_inventory(pair)
+        assert inventory is not None
         logger.debug(
-            "[%s] AFTER buy-side profit: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+            "[%s] (%s) AFTER buy-side profit: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
             update.timestamp.strftime("%Y-%m-%d %H:%M"),
+            cycle.id[:8],
             real_base,
             real_quote,
             avail_base,
             avail_quote,
+            inventory.sell_side_base_virtual,
+            inventory.sell_side_quote_virtual,
+            inventory.buy_side_base_virtual,
+            inventory.buy_side_quote_virtual,
         )
 
         self.notifier.notify_profit_taken(position, profit)
@@ -319,7 +343,8 @@ class StrategyEngine:
             self.cycle_manager.mark_position_open(cycle.buy_side)
 
         logger.info(
-            "Sell-side profit taken: bought %s %s at %.2f, profit: %.2f",
+            "(Cycle: %s) Sell-side profit taken: bought %s %s at %.2f, profit: %.2f",
+            cycle.id[:8],
             trade.quantity,
             pair,
             trade.price,
@@ -329,13 +354,20 @@ class StrategyEngine:
         # Log inventory state after sell-side profit
         real_base, real_quote = self.inventory_manager.get_real_balance(pair)
         avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+        inventory = self.inventory_manager.get_inventory(pair)
+        assert inventory is not None
         logger.debug(
-            "[%s] AFTER sell-side profit: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+            "[%s] (%s) AFTER sell-side profit: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
             update.timestamp.strftime("%Y-%m-%d %H:%M"),
+            cycle.id[:8],
             real_base,
             real_quote,
             avail_base,
             avail_quote,
+            inventory.sell_side_base_virtual,
+            inventory.sell_side_quote_virtual,
+            inventory.buy_side_base_virtual,
+            inventory.buy_side_quote_virtual,
         )
 
         self.notifier.notify_profit_taken(position, profit)
@@ -357,7 +389,9 @@ class StrategyEngine:
                 cycle = self._get_cycle_for_position(position)
                 if cycle is None:
                     continue
-                self._close_losing_position(position, cycle, current_price, update)
+                # Execute at the target price (e.g., breakeven), not the current simulated price
+                target_price = self.close_losing_side_policy.get_target_price(position)
+                self._close_losing_position(position, cycle, target_price, update)
 
     def _close_losing_position(
         self,
@@ -415,18 +449,26 @@ class StrategyEngine:
         # Log inventory state after closing losing position
         real_base, real_quote = self.inventory_manager.get_real_balance(pair)
         avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+        inventory = self.inventory_manager.get_inventory(pair)
+        assert inventory is not None
         logger.debug(
-            "[%s] AFTER %s-side close: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+            "[%s] (%s) AFTER %s-side close: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
             update.timestamp.strftime("%Y-%m-%d %H:%M"),
+            cycle.id[:8],
             position.side.value,
             real_base,
             real_quote,
             avail_base,
             avail_quote,
+            inventory.sell_side_base_virtual,
+            inventory.sell_side_quote_virtual,
+            inventory.buy_side_base_virtual,
+            inventory.buy_side_quote_virtual,
         )
 
         logger.info(
-            "Closed losing %s position at %.2f for %s",
+            "(Cycle: %s) Closed losing %s position at %.2f for %s",
+            cycle.id[:8],
             position.side.value,
             current_price,
             pair,
@@ -441,14 +483,21 @@ class StrategyEngine:
             # Log inventory state when cycle completes
             real_base, real_quote = self.inventory_manager.get_real_balance(pair)
             avail_base, avail_quote = self.inventory_manager.get_available_balance(pair)
+            inventory = self.inventory_manager.get_inventory(pair)
+            assert inventory is not None
+
             logger.debug(
-                "[%s] CYCLE COMPLETE %s: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT)",
+                "[%s] CYCLE COMPLETE %s: Real=(%.4f BTC, %.2f USDT), Available=(%.4f BTC, %.2f USDT), Balance=[(%.4f BTC, %.2f USDT) - (%.4f BTC, %.2f USDT)]",
                 update.timestamp.strftime("%Y-%m-%d %H:%M"),
                 cycle.id[:8],
                 real_base,
                 real_quote,
                 avail_base,
                 avail_quote,
+                inventory.sell_side_base_virtual,
+                inventory.sell_side_quote_virtual,
+                inventory.buy_side_base_virtual,
+                inventory.buy_side_quote_virtual,
             )
             self.notifier.notify_cycle_completed(cycle)
 
