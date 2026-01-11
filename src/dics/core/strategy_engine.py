@@ -243,6 +243,18 @@ class StrategyEngine:
         """Execute profit taking for buy-side (sell base at profit)."""
         pair = position.pair
 
+        # Check we have enough base to sell
+        real_base, _ = self.inventory_manager.get_real_balance(pair)
+        if real_base < position.quantity:
+            logger.warning(
+                "(Cycle: %s) Insufficient base balance to execute buy-side profit: "
+                "need %s, have %s",
+                cycle.id[:8],
+                position.quantity,
+                real_base,
+            )
+            return
+
         # Execute trade: sell base asset
         trade = self.exchange.place_market_order(
             pair=pair,
@@ -313,6 +325,19 @@ class StrategyEngine:
     ) -> None:
         """Execute profit taking for sell-side (buy base at lower price)."""
         pair = position.pair
+
+        # Check we have enough quote to buy
+        _, real_quote = self.inventory_manager.get_real_balance(pair)
+        quote_needed = position.quantity * current_price
+        if real_quote < quote_needed:
+            logger.warning(
+                "(Cycle: %s) Insufficient quote balance to execute sell-side profit: "
+                "need %s, have %s",
+                cycle.id[:8],
+                quote_needed,
+                real_quote,
+            )
+            return
 
         # Execute trade: buy base asset
         trade = self.exchange.place_market_order(
@@ -411,7 +436,20 @@ class StrategyEngine:
         """
         pair = position.pair
 
+        # Check balance before placing order
+        real_base, real_quote = self.inventory_manager.get_real_balance(pair)
+
         if position.side == PositionSide.BUY:
+            # Buy-side closes by selling base - check we have enough
+            if real_base < position.quantity:
+                logger.warning(
+                    "(Cycle: %s) Insufficient base balance to close buy-side: need %s, have %s",
+                    cycle.id[:8],
+                    position.quantity,
+                    real_base,
+                )
+                return
+
             # Buy-side lost (price went down, sell-side won)
             # Buy-side closes by selling its reserved base at breakeven
             trade = self.exchange.place_market_order(
@@ -429,6 +467,17 @@ class StrategyEngine:
             )
 
         else:  # SELL side
+            # Sell-side closes by buying base - check we have enough quote
+            quote_needed = position.quantity * current_price
+            if real_quote < quote_needed:
+                logger.warning(
+                    "(Cycle: %s) Insufficient quote balance to close sell-side: need %s, have %s",
+                    cycle.id[:8],
+                    quote_needed,
+                    real_quote,
+                )
+                return
+
             # Sell-side lost (price went up, buy-side won)
             # Sell-side closes by buying base with its reserved quote at breakeven
             trade = self.exchange.place_market_order(

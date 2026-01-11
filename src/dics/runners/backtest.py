@@ -286,7 +286,9 @@ async def run_backtest(
     completed_cycles = cycle_repo.get_completed()
     all_trades = exchange.get_all_trades()
 
-    # Calculate P&L first (need initial values for other calculations)
+    # Calculate P&L
+    # Initial value uses price at the START of the backtest
+    # Final value uses price at the END of the backtest
     initial_base = Decimal("0")
     initial_quote = Decimal("0")
     final_base = Decimal("0")
@@ -302,13 +304,20 @@ async def run_backtest(
             final_base += inventory.base_real
             final_quote += inventory.quote_real
 
-    # Get last price for P&L calculation
-    last_price = (
-        exchange.get_current_price("BTCUSDT") if "BTCUSDT" in config.pair_symbols else Decimal("0")
-    )
+    # Get first and last prices from the data feed
+    first_price = Decimal("0")
+    last_price = Decimal("0")
+    for pair in config.pair_symbols:
+        df = data_feed.get_candle_dataframe(pair)
+        if df is not None and len(df) > 0:
+            first_price = Decimal(str(df.iloc[0]["close"]))
+            last_price = Decimal(str(df.iloc[-1]["close"]))
+            break  # Use first pair's prices
 
     # Calculate total value in quote terms
-    initial_value = initial_quote + (initial_base * last_price)
+    # Initial value = initial_quote + (initial_base * price_at_start)
+    # Final value = final_quote + (final_base * price_at_end)
+    initial_value = initial_quote + (initial_base * first_price)
     final_value = final_quote + (final_base * last_price)
     pnl = final_value - initial_value
     pnl_pct = (pnl / initial_value * 100) if initial_value > 0 else Decimal("0")
@@ -364,6 +373,7 @@ async def run_backtest(
         "initial_quote": initial_quote,
         "final_base": final_base,
         "final_quote": final_quote,
+        "first_price": first_price,
         "last_price": last_price,
         "initial_value": initial_value,
         "final_value": final_value,
@@ -430,7 +440,8 @@ def print_results(results: dict) -> None:
     print(f"  USDT Change:       {results['final_quote'] - results['initial_quote']:>+10.2f}")
 
     print("\nPERFORMANCE:")
-    print(f"  Last Price:        {results['last_price']:>10.2f} USDT/BTC")
+    print(f"  Start Price:       {results['first_price']:>10.2f} USDT/BTC")
+    print(f"  End Price:         {results['last_price']:>10.2f} USDT/BTC")
     print(f"  Initial Value:     {results['initial_value']:>10.2f} USDT")
     print(f"  Final Value:       {results['final_value']:>10.2f} USDT")
     print(f"  P&L:               {results['pnl']:>+10.2f} USDT ({results['pnl_pct']:+.2f}%)")
